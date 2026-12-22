@@ -52,38 +52,44 @@
 
         <section
           class="composerShell"
-          :class="{ dragActive, expanded: promptExpanded }"
+          :class="{ dragActive }"
           aria-label="创作输入区">
           <div v-if="dragActive" class="dropOverlay" aria-hidden="true">
             <icon-upload :size="26" />
             <span>松开鼠标即可添加为{{ mediaType === "video" && videoRefMode === "frames" ? "首尾帧" : "参考图" }}</span>
           </div>
 
-          <div v-if="mediaType === 'video'" class="composerMetaRow">
-            <div class="modeTabs" role="group" aria-label="视频参考模式">
-              <button
-                type="button"
-                class="modeTab"
-                :class="{ active: videoRefMode === 'reference' }"
-                :disabled="generating"
-                @click="videoRefMode = 'reference'">
-                参考图模式
-                <span class="tabCount">{{ refImages.length }}/9</span>
-              </button>
-              <button
-                type="button"
-                class="modeTab"
-                :class="{ active: videoRefMode === 'frames' }"
-                :disabled="generating"
-                @click="videoRefMode = 'frames'">
-                首尾帧模式
-                <span class="tabCount">{{ (firstFrame ? 1 : 0) + (lastFrame ? 1 : 0) }}/2</span>
-              </button>
+          <teleport :to="promptDialogRef?.metaTarget || 'body'" :disabled="!promptExpanded || !promptDialogRef?.metaTarget">
+            <div v-if="mediaType === 'video'" :class="expandedHostClass">
+              <div :class="expandedShellClass">
+                <div class="composerMetaRow">
+                  <div class="modeTabs" role="group" aria-label="视频参考模式">
+                    <button
+                      type="button"
+                      class="modeTab"
+                      :class="{ active: videoRefMode === 'reference' }"
+                      :disabled="generating"
+                      @click="videoRefMode = 'reference'">
+                      参考图模式
+                      <span class="tabCount">{{ refImages.length }}/9</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="modeTab"
+                      :class="{ active: videoRefMode === 'frames' }"
+                      :disabled="generating"
+                      @click="videoRefMode = 'frames'">
+                      首尾帧模式
+                      <span class="tabCount">{{ (firstFrame ? 1 : 0) + (lastFrame ? 1 : 0) }}/2</span>
+                    </button>
+                  </div>
+                  <span class="metaHint">
+                    {{ videoRefMode === "frames" ? "支持 PNG / JPEG / WEBP 拖拽或粘贴" : "支持图片 / 视频拖拽、粘贴或从创作记录选取" }}
+                  </span>
+                </div>
+              </div>
             </div>
-            <span class="metaHint">
-              {{ videoRefMode === "frames" ? "支持 PNG / JPEG / WEBP 拖拽或粘贴" : "支持图片 / 视频拖拽、粘贴或从创作记录选取" }}
-            </span>
-          </div>
+          </teleport>
 
           <input
             ref="refInput"
@@ -95,149 +101,158 @@
             @change="handleRefUpload" />
 
           <div class="composerMain">
-            <div class="uploadRail">
-              <template v-if="mediaType === 'video' && videoRefMode === 'frames'">
-                <div class="frameSlotStack">
-                  <div v-if="firstFrame" class="refThumbBox frameBox">
-                    <img :src="thumbSrc(firstFrame.path)" :alt="firstFrame.name" draggable="false" />
-                    <span class="slotBadge">首帧</span>
-                    <button type="button" class="removeChip" aria-label="移除首帧" @click="firstFrame = undefined">
-                      <icon-x :size="12" />
-                    </button>
-                  </div>
-                  <el-popover
-                    v-else
-                    v-model:visible="firstFrameMenuOpen"
-                    trigger="click"
-                    placement="bottom-start"
-                    :width="210"
-                    :disabled="generating || uploading"
-                    popperClass="quickStudioPopover">
-                    <template #reference>
-                      <button
-                        type="button"
-                        class="uploadBox frameBox"
-                        :disabled="generating || uploading">
-                        <icon-upload :size="16" aria-hidden="true" />
-                        <span>首帧</span>
-                      </button>
+            <teleport :to="promptDialogRef?.refsTarget || 'body'" :disabled="!promptExpanded || !promptDialogRef?.refsTarget">
+              <div :class="expandedHostClass">
+                <div :class="expandedShellClass">
+                  <div class="uploadRail">
+                    <template v-if="mediaType === 'video' && videoRefMode === 'frames'">
+                      <div class="frameSlotStack">
+                        <div v-if="firstFrame" class="refThumbBox frameBox">
+                          <img :src="thumbSrc(firstFrame.path)" :alt="firstFrame.name" draggable="false" />
+                          <span class="slotBadge">首帧</span>
+                          <button type="button" class="removeChip" aria-label="移除首帧" @click="firstFrame = undefined">
+                            <icon-x :size="12" />
+                          </button>
+                        </div>
+                        <el-popover
+                          v-else
+                          v-model:visible="firstFrameMenuOpen"
+                          trigger="click"
+                          placement="bottom-start"
+                          :width="210"
+                          :disabled="generating || uploading"
+                          popperClass="quickStudioPopover">
+                          <template #reference>
+                            <button
+                              type="button"
+                              class="uploadBox frameBox"
+                              :disabled="generating || uploading">
+                              <icon-upload :size="16" aria-hidden="true" />
+                              <span>首帧</span>
+                            </button>
+                          </template>
+                          <div class="uploadActionMenu">
+                            <button type="button" class="uploadActionItem" @click="triggerFrameUpload('first')">
+                              <icon-upload :size="15" aria-hidden="true" />
+                              <span>本地上传图片</span>
+                            </button>
+                            <button type="button" class="uploadActionItem" @click="openQuickPicker('first')">
+                              <icon-sparkles :size="15" aria-hidden="true" />
+                              <span>从图片创作选择</span>
+                            </button>
+                          </div>
+                        </el-popover>
+
+                        <div v-if="lastFrame" class="refThumbBox frameBox">
+                          <img :src="thumbSrc(lastFrame.path)" :alt="lastFrame.name" draggable="false" />
+                          <span class="slotBadge">尾帧</span>
+                          <button type="button" class="removeChip" aria-label="移除尾帧" @click="lastFrame = undefined">
+                            <icon-x :size="12" />
+                          </button>
+                        </div>
+                        <el-popover
+                          v-else
+                          v-model:visible="lastFrameMenuOpen"
+                          trigger="click"
+                          placement="bottom-start"
+                          :width="210"
+                          :disabled="generating || uploading"
+                          popperClass="quickStudioPopover">
+                          <template #reference>
+                            <button
+                              type="button"
+                              class="uploadBox frameBox"
+                              :disabled="generating || uploading">
+                              <icon-upload :size="16" aria-hidden="true" />
+                              <span>尾帧</span>
+                            </button>
+                          </template>
+                          <div class="uploadActionMenu">
+                            <button type="button" class="uploadActionItem" @click="triggerFrameUpload('last')">
+                              <icon-upload :size="15" aria-hidden="true" />
+                              <span>本地上传图片</span>
+                            </button>
+                            <button type="button" class="uploadActionItem" @click="openQuickPicker('last')">
+                              <icon-sparkles :size="15" aria-hidden="true" />
+                              <span>从图片创作选择</span>
+                            </button>
+                          </div>
+                        </el-popover>
+                      </div>
                     </template>
-                    <div class="uploadActionMenu">
-                      <button type="button" class="uploadActionItem" @click="triggerFrameUpload('first')">
-                        <icon-upload :size="15" aria-hidden="true" />
-                        <span>本地上传图片</span>
-                      </button>
-                      <button type="button" class="uploadActionItem" @click="openQuickPicker('first')">
-                        <icon-sparkles :size="15" aria-hidden="true" />
-                        <span>从图片创作选择</span>
-                      </button>
-                    </div>
-                  </el-popover>
 
-                  <div v-if="lastFrame" class="refThumbBox frameBox">
-                    <img :src="thumbSrc(lastFrame.path)" :alt="lastFrame.name" draggable="false" />
-                    <span class="slotBadge">尾帧</span>
-                    <button type="button" class="removeChip" aria-label="移除尾帧" @click="lastFrame = undefined">
-                      <icon-x :size="12" />
-                    </button>
-                  </div>
-                  <el-popover
-                    v-else
-                    v-model:visible="lastFrameMenuOpen"
-                    trigger="click"
-                    placement="bottom-start"
-                    :width="210"
-                    :disabled="generating || uploading"
-                    popperClass="quickStudioPopover">
-                    <template #reference>
-                      <button
-                        type="button"
-                        class="uploadBox frameBox"
-                        :disabled="generating || uploading">
-                        <icon-upload :size="16" aria-hidden="true" />
-                        <span>尾帧</span>
-                      </button>
+                    <template v-else>
+                      <el-popover
+                        v-model:visible="uploadMenuOpen"
+                        trigger="click"
+                        placement="bottom-start"
+                        :width="232"
+                        :disabled="generating || uploading"
+                        popperClass="quickStudioPopover">
+                        <template #reference>
+                          <button
+                            type="button"
+                            class="uploadBox"
+                            :disabled="generating || uploading">
+                            <icon-upload :size="18" aria-hidden="true" />
+                            <span>{{ mediaType === "video" ? "上传素材" : "参考图" }}</span>
+                          </button>
+                        </template>
+                        <div class="uploadActionMenu">
+                          <button type="button" class="uploadActionItem" @click="triggerGeneralUpload">
+                            <icon-upload :size="15" aria-hidden="true" />
+                            <span class="actionText">{{ mediaType === "video" ? "本地上传素材" : "本地上传图片" }}</span>
+                            <span class="actionHint">{{ mediaType === "video" ? "图片·视频" : "可多选" }}</span>
+                          </button>
+                          <button type="button" class="uploadActionItem" @click="openQuickPicker('refs')">
+                            <icon-sparkles :size="15" aria-hidden="true" />
+                            <span class="actionText">{{ mediaType === "video" ? "从图片/视频创作选择" : "从图片创作选择" }}</span>
+                          </button>
+                        </div>
+                      </el-popover>
                     </template>
-                    <div class="uploadActionMenu">
-                      <button type="button" class="uploadActionItem" @click="triggerFrameUpload('last')">
-                        <icon-upload :size="15" aria-hidden="true" />
-                        <span>本地上传图片</span>
-                      </button>
-                      <button type="button" class="uploadActionItem" @click="openQuickPicker('last')">
-                        <icon-sparkles :size="15" aria-hidden="true" />
-                        <span>从图片创作选择</span>
-                      </button>
-                    </div>
-                  </el-popover>
-                </div>
-              </template>
-
-              <template v-else>
-                <el-popover
-                  v-model:visible="uploadMenuOpen"
-                  trigger="click"
-                  placement="bottom-start"
-                  :width="232"
-                  :disabled="generating || uploading"
-                  popperClass="quickStudioPopover">
-                  <template #reference>
-                    <button
-                      type="button"
-                      class="uploadBox"
-                      :disabled="generating || uploading">
-                      <icon-upload :size="18" aria-hidden="true" />
-                      <span>{{ mediaType === "video" ? "上传素材" : "参考图" }}</span>
-                    </button>
-                  </template>
-                  <div class="uploadActionMenu">
-                    <button type="button" class="uploadActionItem" @click="triggerGeneralUpload">
-                      <icon-upload :size="15" aria-hidden="true" />
-                      <span class="actionText">{{ mediaType === "video" ? "本地上传素材" : "本地上传图片" }}</span>
-                      <span class="actionHint">{{ mediaType === "video" ? "图片·视频" : "可多选" }}</span>
-                    </button>
-                    <button type="button" class="uploadActionItem" @click="openQuickPicker('refs')">
-                      <icon-sparkles :size="15" aria-hidden="true" />
-                      <span class="actionText">{{ mediaType === "video" ? "从图片/视频创作选择" : "从图片创作选择" }}</span>
-                    </button>
                   </div>
-                </el-popover>
-              </template>
-            </div>
-
-            <div class="promptWrap">
-              <div v-if="(mediaType === 'image' || videoRefMode === 'reference') && refImages.length" class="refStrip">
-                <div v-for="(item, index) in refImages" :key="item.path" class="refPillThumb" :title="item.name">
-                  <img
-                    v-if="!failedRefThumbs[item.path]"
-                    :src="thumbSrc(item.path)"
-                    :alt="item.name"
-                    draggable="false"
-                    @error="handleRefThumbError(item)" />
-                  <div v-else class="refThumbPlaceholder">
-                    <icon-video v-if="refMediaType(item) === 'video'" :size="18" aria-hidden="true" />
-                    <icon-photo-ai v-else :size="18" aria-hidden="true" />
-                  </div>
-                  <span class="refIndex">{{ refBadgeLabel(item, index) }}</span>
-                  <button
-                    type="button"
-                    class="removeChip"
-                    :aria-label="`移除参考素材 ${index + 1}`"
-                    @click="refImages.splice(index, 1)">
-                    <icon-x :size="11" />
-                  </button>
                 </div>
               </div>
+            </teleport>
+
+            <div class="promptWrap">
+              <teleport :to="promptDialogRef?.refsTarget || 'body'" :disabled="!promptExpanded || !promptDialogRef?.refsTarget">
+                <div v-if="(mediaType === 'image' || videoRefMode === 'reference') && refImages.length" :class="expandedHostClass">
+                  <div :class="expandedShellClass">
+                    <div class="refStrip">
+                      <div v-for="(item, index) in refImages" :key="item.path" class="refPillThumb" :title="item.name">
+                        <img
+                          v-if="!failedRefThumbs[item.path]"
+                          :src="thumbSrc(item.path)"
+                          :alt="item.name"
+                          draggable="false"
+                          @error="handleRefThumbError(item)" />
+                        <div v-else class="refThumbPlaceholder">
+                          <icon-video v-if="refMediaType(item) === 'video'" :size="18" aria-hidden="true" />
+                          <icon-photo-ai v-else :size="18" aria-hidden="true" />
+                        </div>
+                        <span class="refIndex">{{ refBadgeLabel(item, index) }}</span>
+                        <button
+                          type="button"
+                          class="removeChip"
+                          :aria-label="`移除参考素材 ${index + 1}`"
+                          @click="refImages.splice(index, 1)">
+                          <icon-x :size="11" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </teleport>
 
               <textarea
+                ref="promptTextareaRef"
                 v-model="prompt"
                 class="promptTextarea"
-                :rows="promptExpanded ? 8 : 4"
+                :rows="4"
                 :disabled="generating"
-                :placeholder="
-                  mediaType === 'video'
-                    ? '描述你想生成的视频画面、运镜与氛围… 支持拖拽/粘贴参考图，⌘/Ctrl + Enter 发送'
-                    : '描述你想生成的图片画面、主体风格、光线构图… 支持拖拽/粘贴参考图垫图，⌘/Ctrl + Enter 发送'
-                "
+                :placeholder="promptPlaceholder"
                 @paste="handlePaste"
                 @keydown.meta.enter.prevent="submitGeneration"
                 @keydown.ctrl.enter.prevent="submitGeneration" />
@@ -245,16 +260,18 @@
               <button
                 type="button"
                 class="expandPromptButton"
-                :title="promptExpanded ? '收起输入框' : '展开输入框'"
-                :aria-label="promptExpanded ? '收起输入框' : '展开输入框'"
-                @click="promptExpanded = !promptExpanded">
-                <icon-arrows-minimize v-if="promptExpanded" :size="15" />
-                <icon-arrows-maximize v-else :size="15" />
+                title="展开编辑提示词"
+                aria-label="展开编辑提示词"
+                @click="promptExpanded = true">
+                <icon-arrows-maximize :size="15" />
               </button>
             </div>
           </div>
 
-          <div class="composerToolbar">
+          <teleport :to="promptDialogRef?.footerTarget || 'body'" :disabled="!promptExpanded || !promptDialogRef?.footerTarget">
+            <div :class="expandedHostClass">
+              <div :class="expandedShellClass">
+                <div class="composerToolbar">
             <div class="toolbarLeft">
               <el-popover
                 v-model:visible="modelPopoverOpen"
@@ -457,6 +474,9 @@
               </button>
             </div>
           </div>
+              </div>
+            </div>
+          </teleport>
         </section>
 
         <section v-if="showPresets" class="presetsSection" aria-label="灵感试拍">
@@ -672,6 +692,18 @@
         @confirm="handleQuickPickerConfirm"
         @cancel="quickPickerTarget = null" />
     </el-dialog>
+    <promptEditorDialog
+      ref="promptDialogRef"
+      v-model="promptExpanded"
+      v-model:text="prompt"
+      :placeholder="promptPlaceholder"
+      :disabled="generating"
+      @submit="submitGeneration"
+      @paste="handlePaste"
+      @dragover="handleDragOver"
+      @dragleave="handleDragLeave"
+      @drop="handleDrop"
+      @closed="promptTextareaRef?.focus()" />
   </div>
 </template>
 
@@ -681,7 +713,6 @@ import { ElMessage } from "element-plus";
 import {
   IconAdjustmentsHorizontal,
   IconArrowsMaximize,
-  IconArrowsMinimize,
   IconCameraAi,
   IconCheck,
   IconChevronDown,
@@ -709,6 +740,7 @@ import { defaultModels } from "@/stores/settings";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import videoPlayer from "@/components/videoPlayer.vue";
 import quickStudioPicker from "./quickStudioPicker.vue";
+import promptEditorDialog from "./promptEditorDialog.vue";
 import {
   cancelQuickMediaTasks,
   ensureQuickStudioDirectory,
@@ -805,6 +837,20 @@ const resolutionPopoverOpen = ref(false);
 
 const prompt = ref("");
 const promptExpanded = ref(false);
+const promptTextareaRef = ref<HTMLTextAreaElement>();
+const promptDialogRef = ref<InstanceType<typeof promptEditorDialog>>();
+const promptPlaceholder = computed(() =>
+  props.mediaType === "video"
+    ? "描述你想生成的视频画面、运镜与氛围… 支持拖拽/粘贴参考图，⌘/Ctrl + Enter 发送"
+    : "描述你想生成的图片画面、主体风格、光线构图… 支持拖拽/粘贴参考图垫图，⌘/Ctrl + Enter 发送",
+);
+const isPromptTeleported = computed(() => promptExpanded.value && !!promptDialogRef.value?.footerTarget);
+const expandedHostClass = computed(() =>
+  isPromptTeleported.value ? ["quickStudio", "expandedComposerHost", { themeVideo: props.mediaType === "video" }] : "teleportPassThrough",
+);
+const expandedShellClass = computed(() =>
+  isPromptTeleported.value ? ["composerShell", "expandedComposerShell"] : "teleportPassThrough",
+);
 const ratio = ref(props.mediaType === "image" ? "1:1" : "16:9");
 const imageSize = ref("2K");
 const imageCount = ref(1);
@@ -1599,6 +1645,7 @@ async function submitGeneration() {
   if (!canSubmit.value) return;
   const choice = selectedModel.value;
   if (!choice) return;
+  if (promptExpanded.value) promptExpanded.value = false;
   submitting.value = true;
   try {
     const dir = studioDirectory.value || (studioDirectory.value = await ensureQuickStudioDirectory());
@@ -1770,6 +1817,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
+.teleportPassThrough {
+  display: contents;
+}
+
 .quickStudio {
   --studioAccent: #10b981;
   --studioAccentSoft: rgba(16, 185, 129, 0.14);
@@ -1795,6 +1846,67 @@ onBeforeUnmount(() => {
     --studioButtonBg: linear-gradient(135deg, #6366f1 0%, #a855f7 52%, #d946ef 100%);
     --studioButtonShadow: 0 8px 26px rgba(139, 92, 246, 0.36);
     --studioGlowTop: radial-gradient(62% 48% at 50% 0%, rgba(124, 58, 237, 0.18) 0%, rgba(56, 189, 248, 0.06) 45%, transparent 75%);
+  }
+
+  &.expandedComposerHost {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    background: transparent;
+
+    .composerShell.expandedComposerShell {
+      max-width: none;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      gap: 8px;
+
+      &:focus-within {
+        box-shadow: none;
+      }
+
+      .uploadRail {
+        .uploadBox {
+          width: auto;
+          min-height: 44px;
+          height: 44px;
+          padding: 0 12px;
+          border-radius: 10px;
+          flex-direction: row;
+          gap: 6px;
+        }
+
+        .frameSlotStack {
+          flex-direction: row;
+          gap: 8px;
+
+          .frameBox {
+            width: 82px;
+            min-height: 44px;
+            height: 44px;
+            border-radius: 10px;
+          }
+        }
+      }
+
+      .refStrip {
+        padding-right: 0;
+
+        .refPillThumb {
+          width: 44px;
+          height: 44px;
+          border-radius: 8px;
+        }
+      }
+
+      .composerToolbar {
+        padding-top: 0;
+        border-top: 0;
+      }
+    }
   }
 
   .ambientGlow {
@@ -3019,7 +3131,11 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1200px) {
-  .quickStudio {
+  .teleportPassThrough {
+  display: contents;
+}
+
+.quickStudio {
     .presetsSection .presetsGrid,
     .librarySection .worksGrid {
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -3028,7 +3144,11 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 860px) {
-  .quickStudio {
+  .teleportPassThrough {
+  display: contents;
+}
+
+.quickStudio {
     .studioScroll {
       padding: 18px 16px 36px;
     }
@@ -3041,7 +3161,11 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 560px) {
-  .quickStudio {
+  .teleportPassThrough {
+  display: contents;
+}
+
+.quickStudio {
     .composerShell .composerMain {
       flex-direction: column;
     }
