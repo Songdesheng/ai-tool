@@ -80,7 +80,9 @@
                 <span class="tabCount">{{ (firstFrame ? 1 : 0) + (lastFrame ? 1 : 0) }}/2</span>
               </button>
             </div>
-            <span class="metaHint">支持 PNG / JPEG / WEBP 拖拽或粘贴</span>
+            <span class="metaHint">
+              {{ videoRefMode === "frames" ? "支持 PNG / JPEG / WEBP 拖拽或粘贴" : "支持图片 / 视频拖拽、粘贴或从创作记录选取" }}
+            </span>
           </div>
 
           <input
@@ -103,15 +105,34 @@
                       <icon-x :size="12" />
                     </button>
                   </div>
-                  <button
+                  <el-popover
                     v-else
-                    type="button"
-                    class="uploadBox frameBox"
+                    v-model:visible="firstFrameMenuOpen"
+                    trigger="click"
+                    placement="bottom-start"
+                    :width="210"
                     :disabled="generating || uploading"
-                    @click="triggerFrameUpload('first')">
-                    <icon-upload :size="16" aria-hidden="true" />
-                    <span>首帧</span>
-                  </button>
+                    popperClass="quickStudioPopover">
+                    <template #reference>
+                      <button
+                        type="button"
+                        class="uploadBox frameBox"
+                        :disabled="generating || uploading">
+                        <icon-upload :size="16" aria-hidden="true" />
+                        <span>首帧</span>
+                      </button>
+                    </template>
+                    <div class="uploadActionMenu">
+                      <button type="button" class="uploadActionItem" @click="triggerFrameUpload('first')">
+                        <icon-upload :size="15" aria-hidden="true" />
+                        <span>本地上传图片</span>
+                      </button>
+                      <button type="button" class="uploadActionItem" @click="openQuickPicker('first')">
+                        <icon-sparkles :size="15" aria-hidden="true" />
+                        <span>从图片创作选择</span>
+                      </button>
+                    </div>
+                  </el-popover>
 
                   <div v-if="lastFrame" class="refThumbBox frameBox">
                     <img :src="thumbSrc(lastFrame.path)" :alt="lastFrame.name" draggable="false" />
@@ -120,39 +141,87 @@
                       <icon-x :size="12" />
                     </button>
                   </div>
-                  <button
+                  <el-popover
                     v-else
-                    type="button"
-                    class="uploadBox frameBox"
+                    v-model:visible="lastFrameMenuOpen"
+                    trigger="click"
+                    placement="bottom-start"
+                    :width="210"
                     :disabled="generating || uploading"
-                    @click="triggerFrameUpload('last')">
-                    <icon-upload :size="16" aria-hidden="true" />
-                    <span>尾帧</span>
-                  </button>
+                    popperClass="quickStudioPopover">
+                    <template #reference>
+                      <button
+                        type="button"
+                        class="uploadBox frameBox"
+                        :disabled="generating || uploading">
+                        <icon-upload :size="16" aria-hidden="true" />
+                        <span>尾帧</span>
+                      </button>
+                    </template>
+                    <div class="uploadActionMenu">
+                      <button type="button" class="uploadActionItem" @click="triggerFrameUpload('last')">
+                        <icon-upload :size="15" aria-hidden="true" />
+                        <span>本地上传图片</span>
+                      </button>
+                      <button type="button" class="uploadActionItem" @click="openQuickPicker('last')">
+                        <icon-sparkles :size="15" aria-hidden="true" />
+                        <span>从图片创作选择</span>
+                      </button>
+                    </div>
+                  </el-popover>
                 </div>
               </template>
 
               <template v-else>
-                <button
-                  type="button"
-                  class="uploadBox"
+                <el-popover
+                  v-model:visible="uploadMenuOpen"
+                  trigger="click"
+                  placement="bottom-start"
+                  :width="232"
                   :disabled="generating || uploading"
-                  @click="triggerGeneralUpload">
-                  <icon-upload :size="18" aria-hidden="true" />
-                  <span>{{ mediaType === "video" ? "上传素材" : "参考图" }}</span>
-                </button>
+                  popperClass="quickStudioPopover">
+                  <template #reference>
+                    <button
+                      type="button"
+                      class="uploadBox"
+                      :disabled="generating || uploading">
+                      <icon-upload :size="18" aria-hidden="true" />
+                      <span>{{ mediaType === "video" ? "上传素材" : "参考图" }}</span>
+                    </button>
+                  </template>
+                  <div class="uploadActionMenu">
+                    <button type="button" class="uploadActionItem" @click="triggerGeneralUpload">
+                      <icon-upload :size="15" aria-hidden="true" />
+                      <span class="actionText">{{ mediaType === "video" ? "本地上传素材" : "本地上传图片" }}</span>
+                      <span class="actionHint">{{ mediaType === "video" ? "图片·视频" : "可多选" }}</span>
+                    </button>
+                    <button type="button" class="uploadActionItem" @click="openQuickPicker('refs')">
+                      <icon-sparkles :size="15" aria-hidden="true" />
+                      <span class="actionText">{{ mediaType === "video" ? "从图片/视频创作选择" : "从图片创作选择" }}</span>
+                    </button>
+                  </div>
+                </el-popover>
               </template>
             </div>
 
             <div class="promptWrap">
               <div v-if="(mediaType === 'image' || videoRefMode === 'reference') && refImages.length" class="refStrip">
-                <div v-for="(item, index) in refImages" :key="item.path" class="refPillThumb">
-                  <img :src="thumbSrc(item.path)" :alt="item.name" draggable="false" />
-                  <span class="refIndex">图{{ index + 1 }}</span>
+                <div v-for="(item, index) in refImages" :key="item.path" class="refPillThumb" :title="item.name">
+                  <img
+                    v-if="!failedRefThumbs[item.path]"
+                    :src="thumbSrc(item.path)"
+                    :alt="item.name"
+                    draggable="false"
+                    @error="handleRefThumbError(item)" />
+                  <div v-else class="refThumbPlaceholder">
+                    <icon-video v-if="refMediaType(item) === 'video'" :size="18" aria-hidden="true" />
+                    <icon-photo-ai v-else :size="18" aria-hidden="true" />
+                  </div>
+                  <span class="refIndex">{{ refBadgeLabel(item, index) }}</span>
                   <button
                     type="button"
                     class="removeChip"
-                    :aria-label="`移除参考图 ${index + 1}`"
+                    :aria-label="`移除参考素材 ${index + 1}`"
                     @click="refImages.splice(index, 1)">
                     <icon-x :size="11" />
                   </button>
@@ -556,6 +625,24 @@
           :label="previewVideoItem.title || previewVideoItem.prompt.slice(0, 40) || '视频预览'" />
       </div>
     </el-dialog>
+
+    <el-dialog
+      :modelValue="!!quickPickerTarget"
+      class="quickStudioPickerDialog"
+      :title="quickPickerTitle"
+      width="min(1080px, 88vw)"
+      alignCenter
+      appendToBody
+      destroyOnClose
+      @update:modelValue="quickPickerTarget = null">
+      <quickStudioPicker
+        :visible="!!quickPickerTarget"
+        :mediaTypes="quickPickerMediaTypes"
+        :multiple="quickPickerMultiple"
+        :confirmText="quickPickerConfirmText"
+        @confirm="handleQuickPickerConfirm"
+        @cancel="quickPickerTarget = null" />
+    </el-dialog>
   </div>
 </template>
 
@@ -582,6 +669,7 @@ import {
   IconStack2,
   IconTrash,
   IconUpload,
+  IconVideo,
   IconX,
 } from "@tabler/icons-vue";
 import { modelIcon } from "@toonflow/model-icons";
@@ -591,6 +679,7 @@ import { findNodeModel, getNodeModelIdentity, getNodeModelKey, readNodeModels, t
 import { defaultModels } from "@/stores/settings";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import videoPlayer from "@/components/videoPlayer.vue";
+import quickStudioPicker from "./quickStudioPicker.vue";
 import {
   ensureQuickStudioDirectory,
   loadQuickHistory,
@@ -692,6 +781,11 @@ const refImages = ref<QuickReferenceFile[]>([]);
 const firstFrame = ref<QuickReferenceFile>();
 const lastFrame = ref<QuickReferenceFile>();
 const uploadTarget = ref<"refs" | "first" | "last">("refs");
+const uploadMenuOpen = ref(false);
+const firstFrameMenuOpen = ref(false);
+const lastFrameMenuOpen = ref(false);
+const quickPickerTarget = ref<"refs" | "first" | "last" | null>(null);
+const failedRefThumbs = ref<Record<string, boolean>>({});
 const refInput = ref<HTMLInputElement>();
 const uploading = ref(false);
 const dragActive = ref(false);
@@ -949,7 +1043,10 @@ function buildRequestPayload(includeDirectory = true) {
   if (props.mediaType === "image") {
     if (ratio.value) base.ratio = ratio.value;
     if (imageSize.value) base.size = imageSize.value;
-    if (refImages.value.length) base.images = refImages.value.map(item => ({ path: item.path, mimeType: item.mimeType }));
+    const images = refImages.value
+      .filter(item => refMediaType(item) === "image")
+      .map(item => ({ path: item.path, mimeType: item.mimeType }));
+    if (images.length) base.images = images;
   } else {
     if (ratio.value) base.ratio = ratio.value;
     if (videoResolution.value) base.resolution = videoResolution.value;
@@ -958,7 +1055,21 @@ function buildRequestPayload(includeDirectory = true) {
       if (firstFrame.value) base.firstFrame = { path: firstFrame.value.path, mimeType: firstFrame.value.mimeType };
       if (lastFrame.value) base.lastFrame = { path: lastFrame.value.path, mimeType: lastFrame.value.mimeType };
     } else if (refImages.value.length) {
-      base.images = refImages.value.map(item => ({ path: item.path, mimeType: item.mimeType }));
+      const images: Array<{ path: string; mimeType: string }> = [];
+      const videos: Array<{ path: string; mimeType: string }> = [];
+      const referenceOrder: Array<{ type: "image" | "video"; index: number }> = [];
+      for (const item of refImages.value) {
+        if (refMediaType(item) === "video") {
+          const index = videos.push({ path: item.path, mimeType: item.mimeType }) - 1;
+          referenceOrder.push({ type: "video", index });
+        } else {
+          const index = images.push({ path: item.path, mimeType: item.mimeType }) - 1;
+          referenceOrder.push({ type: "image", index });
+        }
+      }
+      if (images.length) base.images = images;
+      if (videos.length) base.videos = videos;
+      if (referenceOrder.length) base.referenceOrder = referenceOrder;
     }
   }
   return base;
@@ -966,7 +1077,7 @@ function buildRequestPayload(includeDirectory = true) {
 
 let quoteTimer: ReturnType<typeof setTimeout> | undefined;
 watch(
-  [selectedModel, ratio, imageSize, imageCount, videoResolution, videoDuration, videoRefMode, () => refImages.value.length, firstFrame, lastFrame],
+  [selectedModel, ratio, imageSize, imageCount, videoResolution, videoDuration, videoRefMode, () => refImages.value.map(item => item.path).join(","), firstFrame, lastFrame],
   () => {
     clearTimeout(quoteTimer);
     priceController?.abort();
@@ -1005,40 +1116,124 @@ watch(
   { immediate: true },
 );
 
+const quickPickerMediaTypes = computed<QuickMediaType[]>(() =>
+  quickPickerTarget.value === "refs" && props.mediaType === "video" && videoRefMode.value === "reference"
+    ? ["image", "video"]
+    : ["image"],
+);
+
+const quickPickerMultiple = computed(() => quickPickerTarget.value === "refs");
+
+const quickPickerTitle = computed(() =>
+  quickPickerMediaTypes.value.length > 1 ? "图片 / 视频创作记录" : "图片创作记录",
+);
+
+const quickPickerConfirmText = computed(() => {
+  if (quickPickerTarget.value === "first") return "设为首帧";
+  if (quickPickerTarget.value === "last") return "设为尾帧";
+  return "添加到参考";
+});
+
+function refMediaType(item: QuickReferenceFile): QuickMediaType {
+  if (item.mediaType) return item.mediaType;
+  return item.mimeType.startsWith("video/") ? "video" : "image";
+}
+
+function refBadgeLabel(item: QuickReferenceFile, index: number) {
+  return `${refMediaType(item) === "video" ? "视" : "图"}${index + 1}`;
+}
+
+function handleRefThumbError(item: QuickReferenceFile) {
+  failedRefThumbs.value = { ...failedRefThumbs.value, [item.path]: true };
+}
+
+function openQuickPicker(target: "refs" | "first" | "last") {
+  uploadMenuOpen.value = false;
+  firstFrameMenuOpen.value = false;
+  lastFrameMenuOpen.value = false;
+  quickPickerTarget.value = target;
+}
+
+function handleQuickPickerConfirm(payload: { directory: string; items: QuickHistoryItem[] }) {
+  const target = quickPickerTarget.value;
+  quickPickerTarget.value = null;
+  if (!target || !payload.items.length) return;
+  if (!studioDirectory.value) studioDirectory.value = payload.directory;
+  const picked: QuickReferenceFile[] = payload.items.map(item => ({
+    path: item.path,
+    mimeType: item.mimeType || (item.mediaType === "video" ? "video/mp4" : "image/png"),
+    name: item.title?.trim() || item.path.split("/").pop() || item.id,
+    mediaType: item.mediaType,
+  }));
+  if (target === "first") {
+    firstFrame.value = picked[0];
+    return;
+  }
+  if (target === "last") {
+    lastFrame.value = picked[0];
+    return;
+  }
+  const existing = new Set(refImages.value.map(item => item.path));
+  const unique = picked.filter(item => !existing.has(item.path));
+  if (!unique.length) return;
+  const remaining = Math.max(0, 9 - refImages.value.length);
+  if (remaining === 0) {
+    ElMessage.warning("最多添加 9 个参考素材");
+    return;
+  }
+  const toAdd = unique.slice(0, remaining);
+  refImages.value.push(...toAdd);
+  if (unique.length > remaining) {
+    ElMessage.warning(`已添加前 ${remaining} 项，参考素材最多 9 个`);
+  }
+}
+
 function triggerGeneralUpload() {
+  uploadMenuOpen.value = false;
   uploadTarget.value = "refs";
-  refInput.value?.click();
+  if (refInput.value) {
+    refInput.value.accept = props.mediaType === "video" && videoRefMode.value === "reference" ? "image/*,video/*" : "image/*";
+    refInput.value.multiple = true;
+    refInput.value.click();
+  }
 }
 
 function triggerFrameUpload(which: "first" | "last") {
+  firstFrameMenuOpen.value = false;
+  lastFrameMenuOpen.value = false;
   uploadTarget.value = which;
-  refInput.value?.click();
+  if (refInput.value) {
+    refInput.value.accept = "image/*";
+    refInput.value.multiple = false;
+    refInput.value.click();
+  }
 }
 
 async function ingestImageFiles(files: File[], target: "refs" | "first" | "last" = "refs") {
-  const images = files.filter(file => file.type.startsWith("image/"));
-  if (!images.length) return;
+  const allowVideo = target === "refs" && props.mediaType === "video" && videoRefMode.value === "reference";
+  const accepted = files.filter(file => file.type.startsWith("image/") || (allowVideo && file.type.startsWith("video/")));
+  if (!accepted.length) return;
   uploading.value = true;
   try {
     const dir = studioDirectory.value || (studioDirectory.value = await ensureQuickStudioDirectory());
     if (target === "first") {
-      firstFrame.value = await uploadQuickReference(dir, images[0]!);
+      firstFrame.value = await uploadQuickReference(dir, accepted[0]!);
     } else if (target === "last") {
-      lastFrame.value = await uploadQuickReference(dir, images[0]!);
+      lastFrame.value = await uploadQuickReference(dir, accepted[0]!);
     } else if (props.mediaType === "video" && videoRefMode.value === "frames") {
-      for (const file of images) {
+      for (const file of accepted) {
         if (!firstFrame.value) firstFrame.value = await uploadQuickReference(dir, file);
         else if (!lastFrame.value) lastFrame.value = await uploadQuickReference(dir, file);
       }
     } else {
       const remaining = Math.max(0, 9 - refImages.value.length);
-      for (const file of images.slice(0, remaining)) {
+      for (const file of accepted.slice(0, remaining)) {
         const uploaded = await uploadQuickReference(dir, file);
         refImages.value.push(uploaded);
       }
     }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "上传参考图失败");
+    ElMessage.error(error instanceof Error ? error.message : "上传参考素材失败");
   } finally {
     uploading.value = false;
   }
@@ -1569,6 +1764,15 @@ onBeforeUnmount(() => {
             height: 100%;
             object-fit: cover;
             display: block;
+          }
+
+          .refThumbPlaceholder {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--el-text-color-secondary);
           }
 
           .refIndex {
@@ -2343,6 +2547,63 @@ onBeforeUnmount(() => {
       font-weight: 600;
     }
   }
+}
+
+.uploadActionMenu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  .uploadActionItem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--el-text-color-primary);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.14s ease;
+
+    &:hover {
+      background: var(--el-fill-color-light);
+    }
+
+    > svg {
+      flex-shrink: 0;
+      color: var(--el-text-color-secondary);
+    }
+
+    .actionText {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .actionHint {
+      flex-shrink: 0;
+      color: var(--el-text-color-secondary);
+      font-size: 11px;
+    }
+  }
+}
+
+:global(.quickStudioPickerDialog) {
+  display: flex;
+  flex-direction: column;
+  height: 80dvh;
+  max-height: calc(100dvh - var(--titleBarHeight, 0px) - 32px);
+  overflow: hidden;
+}
+
+:global(.quickStudioPickerDialog .el-dialog__body) {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 @media (max-width: 1200px) {

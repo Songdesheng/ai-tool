@@ -134,6 +134,14 @@
         </div>
       </template>
     </el-dialog>
+    <el-dialog v-if="!publicWeb" :modelValue="!!quickStudioSelection" class="referenceAssetDialog" :title="quickStudioDialogTitle" width="min(1080px, 88vw)" alignCenter appendToBody destroyOnClose @update:modelValue="finishQuickStudioSelection()">
+      <quickStudioPicker
+        :visible="!!quickStudioSelection"
+        :mediaTypes="quickStudioSelection?.mediaTypes ?? ['image']"
+        :importing="quickStudioImporting"
+        @confirm="confirmQuickStudioPick"
+        @cancel="finishQuickStudioSelection()" />
+    </el-dialog>
     <teleport to="body">
       <el-button
         v-if="edgeDisconnect && findEdge(edgeDisconnect.id)"
@@ -201,6 +209,8 @@ import canvasControls from "./components/canvasControls.vue";
 import canvasEmpty from "./components/canvasEmpty.vue";
 import canvasViewportHint from "./components/canvasViewportHint.vue";
 import assetLibrary from "./components/assetLibrary.vue";
+import quickStudioPicker from "@/pages/home/pages/quickStudio/quickStudioPicker.vue";
+import type { QuickHistoryItem, QuickMediaType } from "@/pages/home/pages/quickStudio/quickStudioStore";
 import groupNode from "./components/groupNode.vue";
 import selectionToolbar from "./components/selectionToolbar.vue";
 import nodeSearch from "./components/nodeSearch.vue";
@@ -424,6 +434,7 @@ const assetSelecting = ref(false);
 provide("selectNodeAsset", (targetId: string, targetHandleId: string) => {
   finishAssetSelection();
   finishAssetPick();
+  finishQuickStudioSelection();
   const target = findNode(targetId);
   const directory = project.value?.directory;
   if (publicWeb.value || !target || !directory || !props.active || !canvasId.value) return Promise.resolve(undefined);
@@ -459,6 +470,7 @@ const pickNodeAssets: PickNodeAssets = (targetId, accept, multiple = false, call
   if (!target || publicWeb.value || !props.active || !canvasId.value || callerSignal?.aborted) return Promise.resolve([]);
   finishAssetSelection();
   finishAssetPick();
+  finishQuickStudioSelection();
   return new Promise<File[]>(resolve => {
     const controller = new AbortController();
     const signals = [controller.signal, canvasController.signal, workspaceController.signal];
@@ -473,11 +485,13 @@ const pickNodeAssets: PickNodeAssets = (targetId, accept, multiple = false, call
 };
 provide("pickNodeAssets", publicWeb.value ? undefined : pickNodeAssets);
 provide("pickNodeAsset", publicWeb.value ? undefined : async (id: string, kind: "image" | "video" | "audio") => (await pickNodeAssets(id, `${kind}/*`))[0]);
-provide("uploadNodeReferences", async (targetId: string, targetHandleId: string, files: File[]) => {
+async function importNodeReferences(targetId: string, targetHandleId: string, files: File[], callerSignal?: AbortSignal) {
   const target = findNode(targetId);
   const directory = project.value?.directory;
   if (!target || !directory || !props.active || !canvasId.value || !files.length) return;
-  const signal = AbortSignal.any([canvasController.signal, workspaceController.signal]);
+  const signals = [canvasController.signal, workspaceController.signal];
+  if (callerSignal) signals.push(callerSignal);
+  const signal = AbortSignal.any(signals);
   await canvasHistory.batch(async () => {
     for (let index = 0; index < files.length; index++) {
       const file = files[index]!;
@@ -513,7 +527,93 @@ provide("uploadNodeReferences", async (targetId: string, targetHandleId: string,
       }
     }
   });
+}
+
+provide("uploadNodeReferences", (targetId: string, targetHandleId: string, files: File[]) => importNodeReferences(targetId, targetHandleId, files));
+
+type QuickStudioSelection = {
+  target: GraphNode;
+  targetHandleId: string;
+  mediaTypes: QuickMediaType[];
+  directory: string;
+  controller: AbortController;
+  signal: AbortSignal;
+  resolve: () => void;
+};
+const quickStudioSelection = shallowRef<QuickStudioSelection>();
+const quickStudioImporting = ref(false);
+const quickStudioDialogTitle = computed(() => {
+  const types = quickStudioSelection.value?.mediaTypes ?? [];
+  if (types.includes("image") && types.includes("video")) return "图片 / 视频创作记录";
+  return types.includes("video") ? "视频创作记录" : "图片创作记录";
 });
+
+function finishQuickStudioSelection() {
+  const selection = quickStudioSelection.value;
+  quickStudioSelection.value = undefined;
+  quickStudioImporting.value = false;
+  selection?.controller.abort();
+  selection?.resolve();
+}
+
+function quickStudioFileName(item: QuickHistoryItem) {
+  const rawName = item.path.split("/").pop() || `${item.mediaType}-${item.id}`;
+  const dot = rawName.lastIndexOf(".");
+  const ext = dot >= 0 ? rawName.slice(dot) : item.mediaType === "video" ? ".mp4" : ".png";
+  const safeTitle = item.title?.trim().replace(/[\\/:*?"<>|]/g, "_").slice(0, 60);
+  if (!safeTitle) return rawName;
+  return safeTitle.toLowerCase().endsWith(ext.toLowerCase()) ? safeTitle : `${safeTitle}${ext}`;
+}
+
+async function confirmQuickStudioPick(payload: { directory: string; items: QuickHistoryItem[] }) {
+  const selection = quickStudioSelection.value;
+  if (!selection || quickStudioImporting.value || !payload.items.length) return;
+  quickStudioImporting.value = true;
+  try {
+    const studioFiles = useWorkspaceFiles(payload.directory);
+    const files: File[] = [];
+    for (const item of payload.items) {
+      selection.signal.throwIfAborted();
+      const buffer = await studioFiles.read(item.path);
+      selection.signal.throwIfAborted();
+      const name = quickStudioFileName(item);
+      const mimeType = getMediaMimeType({ name, type: item.mimeType || "" });
+      files.push(new File([buffer], name, { type: mimeType }));
+    }
+    await importNodeReferences(selection.target.id, selection.targetHandleId, files, selection.signal);
+    if (quickStudioSelection.value === selection) finishQuickStudioSelection();
+  } catch (error) {
+    if (!selection.signal.aborted) {
+      ElMessage.error(axios.isAxiosError<{ message: string }>(error) ? error.response?.data.message || error.message : error instanceof Error ? error.message : "拉取创作素材失败");
+    }
+  } finally {
+    if (quickStudioSelection.value === selection) quickStudioImporting.value = false;
+  }
+}
+
+provide("selectNodeQuickStudio", publicWeb.value ? undefined : (targetId: string, targetHandleId: string, mediaTypes: QuickMediaType[]) => {
+  finishAssetSelection();
+  finishAssetPick();
+  finishQuickStudioSelection();
+  const target = findNode(targetId);
+  const directory = project.value?.directory;
+  const filteredTypes = mediaTypes.filter((item): item is QuickMediaType => item === "image" || item === "video");
+  if (publicWeb.value || !target || !directory || !props.active || !canvasId.value || !filteredTypes.length) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, canvasController.signal, workspaceController.signal]);
+    quickStudioSelection.value = { target, targetHandleId, mediaTypes: filteredTypes, directory, controller, signal, resolve };
+    signal.addEventListener("abort", () => {
+      if (quickStudioSelection.value?.signal === signal) finishQuickStudioSelection();
+    }, { once: true });
+  });
+});
+
+watch(() => quickStudioSelection.value && (!props.active || props.settingsVisible || quickStudioSelection.value.directory !== project.value?.directory
+  || findNode(quickStudioSelection.value.target.id) !== quickStudioSelection.value.target), invalid => {
+  if (invalid) finishQuickStudioSelection();
+});
+onScopeDispose(() => finishQuickStudioSelection());
 function finishAssetPick(files: File[] = []) {
   const pick = assetPick.value;
   assetPick.value = undefined;

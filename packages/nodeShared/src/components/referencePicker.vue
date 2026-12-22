@@ -62,6 +62,10 @@
             <icon-folder class="actionIcon" :size="16" aria-hidden="true" />
             <span class="actionLabel">从素材库选择</span>
           </button>
+          <button v-if="selectNodeQuickStudio && quickStudioMediaTypes.length" type="button" class="footerAction" :disabled="disabled || uploading" @click="chooseFromQuickStudio">
+            <icon-sparkles class="actionIcon" :size="16" aria-hidden="true" />
+            <span class="actionLabel">{{ quickStudioLabel }}</span>
+          </button>
         </div>
       </div>
     </el-popover>
@@ -72,7 +76,7 @@
 import { computed, inject, onScopeDispose, ref, watch } from "vue";
 import { useNode } from "@vue-flow/core";
 import { ElMessage, ElPopover } from "element-plus";
-import { IconFolder, IconLoader2, IconMusic, IconPhoto, IconPlus, IconUpload, IconVideo } from "@tabler/icons-vue";
+import { IconFolder, IconLoader2, IconMusic, IconPhoto, IconPlus, IconSparkles, IconUpload, IconVideo } from "@tabler/icons-vue";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeMediaValue } from "@toonflow/nodes-scaffold/values";
 import type { MaterialMention } from "../useNodeReferences";
@@ -98,12 +102,25 @@ const props = withDefaults(defineProps<{
 const { id } = useNode();
 const files = useNodeFiles();
 const uploadNodeReferences = inject<((targetId: string, targetHandleId: string, files: File[]) => Promise<void>) | undefined>("uploadNodeReferences", undefined);
+const selectNodeQuickStudio = inject<((targetId: string, targetHandleId: string, mediaTypes: Array<"image" | "video">) => Promise<void>) | undefined>("selectNodeQuickStudio", undefined);
 const visible = ref(false);
 const uploading = ref(false);
 const fileInput = ref<HTMLInputElement>();
 const thumbUrls = ref<Record<string, string>>({});
 const fallbackTried = new Set<string>();
 const releases: Array<() => void> = [];
+
+const quickStudioMediaTypes = computed<Array<"image" | "video">>(() => {
+  const result: Array<"image" | "video"> = [];
+  if (props.acceptTypes.includes("IMAGE")) result.push("image");
+  if (props.acceptTypes.includes("VIDEO")) result.push("video");
+  return result;
+});
+
+const quickStudioLabel = computed(() => {
+  if (quickStudioMediaTypes.value.includes("image") && quickStudioMediaTypes.value.includes("video")) return "从图片/视频创作选择";
+  return quickStudioMediaTypes.value.includes("video") ? "从视频创作选择" : "从图片创作选择";
+});
 
 const availableMaterials = computed(() =>
   props.materials.filter(item => !item.disabled && props.acceptTypes.includes(item.dataType as "IMAGE" | "VIDEO" | "AUDIO")),
@@ -194,6 +211,16 @@ async function chooseFromLibrary() {
     await props.selectAsset();
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "从素材库选择失败");
+  }
+}
+
+async function chooseFromQuickStudio() {
+  if (!selectNodeQuickStudio || !quickStudioMediaTypes.value.length || props.disabled || uploading.value) return;
+  visible.value = false;
+  try {
+    await selectNodeQuickStudio(id, props.handleId, quickStudioMediaTypes.value);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "从创作记录选择失败");
   }
 }
 </script>

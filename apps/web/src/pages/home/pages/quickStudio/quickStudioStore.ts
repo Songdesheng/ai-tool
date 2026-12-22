@@ -7,6 +7,7 @@ export type QuickReferenceFile = {
   path: string;
   mimeType: string;
   name: string;
+  mediaType?: QuickMediaType;
 };
 
 export type QuickHistoryItem = {
@@ -40,6 +41,13 @@ type WorkspaceListResult = {
 
 let studioDirPromise: Promise<string> | undefined;
 
+export async function findQuickStudioDirectory(signal?: AbortSignal): Promise<string | undefined> {
+  const rootInfo = await http<WorkspaceListResult>({ method: "GET", url: "/api/workspaces/list", signal });
+  if (!rootInfo.directories.some(item => item.name === "quickStudio")) return undefined;
+  const studioInfo = await http<WorkspaceListResult>({ method: "GET", url: "/api/workspaces/list", params: { path: "quickStudio" }, signal });
+  return studioInfo.absolutePath;
+}
+
 export async function ensureQuickStudioDirectory(): Promise<string> {
   if (studioDirPromise) return studioDirPromise;
   studioDirPromise = (async () => {
@@ -68,15 +76,16 @@ function historyPath(mediaType: QuickMediaType) {
   return mediaType === "image" ? "images/history.json" : "videos/history.json";
 }
 
-export async function loadQuickHistory(directory: string, mediaType: QuickMediaType): Promise<QuickHistoryItem[]> {
+export async function loadQuickHistory(directory: string, mediaType: QuickMediaType, signal?: AbortSignal): Promise<QuickHistoryItem[]> {
   const files = useWorkspaceFiles(directory);
   try {
-    const data = await files.readJson<unknown>(historyPath(mediaType));
+    const data = await files.readJson<unknown>(historyPath(mediaType), signal);
     if (!Array.isArray(data)) return [];
     return data.filter((item): item is QuickHistoryItem =>
       !!item && typeof item === "object" && typeof (item as QuickHistoryItem).path === "string",
     );
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     return [];
   }
 }
@@ -88,11 +97,17 @@ export async function saveQuickHistory(directory: string, mediaType: QuickMediaT
 
 export async function uploadQuickReference(directory: string, file: File): Promise<QuickReferenceFile> {
   const files = useWorkspaceFiles(directory);
+  const isVideo = file.type.startsWith("video/");
   const extMatch = file.name.match(/\.[a-zA-Z0-9]{1,10}$/);
-  const ext = extMatch ? extMatch[0].toLowerCase() : file.type.includes("png") ? ".png" : ".jpg";
+  const ext = extMatch ? extMatch[0].toLowerCase() : isVideo ? ".mp4" : file.type.includes("png") ? ".png" : ".jpg";
   const path = `refs/${crypto.randomUUID()}${ext}`;
   await files.write(path, file, true);
-  return { path, mimeType: file.type || "image/png", name: file.name };
+  return {
+    path,
+    mimeType: file.type || (isVideo ? "video/mp4" : "image/png"),
+    name: file.name,
+    mediaType: isVideo ? "video" : "image",
+  };
 }
 
 export async function queryQuickPrice(
