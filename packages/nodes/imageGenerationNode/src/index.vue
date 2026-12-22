@@ -282,11 +282,11 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
   ai,
   models,
   quote: mediaQuote,
-  async recover([results = []], [task], signal) {
-    if (!task?.recoveryData) return results;
+  async recover(results, [task], signal) {
+    if (!task?.recoveryData) return results.flat();
     const recovery = task.recoveryData as { input: NodeImageRequest; inpaint: ImageInpaint };
     if (!recovery.input || !recovery.inpaint) throw new Error("局部重绘任务缺少恢复素材");
-    return generateInpaint(recovery.input, recovery.inpaint, signal, results.filter(result => result.mediaType === "image"));
+    return generateInpaint(recovery.input, recovery.inpaint, signal, (results[0] ?? []).filter(result => result.mediaType === "image"));
   },
 });
 const { generating, running, costBlocked, pendingRecovery, cancelling } = generationState;
@@ -452,16 +452,13 @@ async function startGeneration() {
       const [result] = await generationState.generate("image", { ...input, directory }, controller.signal);
       firstResult = result;
     } else {
-      const settled = await Promise.allSettled(
-        Array.from({ length: batchCount }, () => generationState.generate("image", { ...input, directory }, controller.signal)),
+      const batchResults = await generationState.generateBatch(
+        "image",
+        Array.from({ length: batchCount }, () => ({ input: { ...input, directory } })),
+        controller.signal,
       );
       controller.signal.throwIfAborted();
-      const succeeded = settled.flatMap(item => item.status === "fulfilled" ? item.value : []);
-      if (!succeeded.length) {
-        const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
-        throw failed?.reason ?? new Error("供应商未返回图片");
-      }
-      firstResult = succeeded[0];
+      firstResult = batchResults.flat()[0];
     }
     controller.signal.throwIfAborted();
     if (!firstResult) throw new Error("供应商未返回图片");

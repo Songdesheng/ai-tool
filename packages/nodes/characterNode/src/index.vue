@@ -446,7 +446,20 @@ const generationInput = computed<Omit<NodeImageRequest, "directory"> | undefined
 });
 
 const mediaQuote = useMediaPrice(ai, "image", () => generationInput.value, selectedModel);
-const generationState = useNodeGeneration(outputs, () => generationController?.abort(), { ai, models, quote: mediaQuote });
+const generationState = useNodeGeneration(outputs, () => generationController?.abort(), {
+  ai,
+  models,
+  quote: mediaQuote,
+  async recover(results, [task]) {
+    const all = results.flat();
+    const first = all.find(item => item.mediaType === "image");
+    if (first) {
+      const lookId = (task?.recoveryData as { lookId?: string } | undefined)?.lookId;
+      applyLookImage({ url: first.path, mimeType: first.mimeType }, lookId);
+    }
+    return all;
+  },
+});
 const { generating, running, costBlocked, pendingRecovery, cancelling } = generationState;
 
 watch(generating, value => {
@@ -501,11 +514,13 @@ function selectModel(value: string) {
   modelMemory.remember();
 }
 
-function applyLookImage(value: NodeMediaValue) {
-  const current = activeLook.value;
-  if (!current) return;
-  current.image = { ...value };
-  outputs.value.image = { dataType: "IMAGE", value: { ...value } };
+function applyLookImage(value: NodeMediaValue, lookId?: string) {
+  const target = (lookId ? data.value.looks.find(item => item.id === lookId) : undefined) ?? activeLook.value;
+  if (!target) return;
+  target.image = { ...value };
+  if (target.id === activeLook.value?.id) {
+    outputs.value.image = { dataType: "IMAGE", value: { ...value } };
+  }
 }
 
 function selectLook(lookId: string) {
@@ -642,26 +657,25 @@ async function startGeneration() {
   const controller = new AbortController();
   generationController = controller;
   const batchCount = Math.min(4, Math.max(1, Number(data.value.count) || 1));
+  const lookId = activeLook.value?.id;
+  const recoveryData = lookId ? { lookId } : undefined;
   generation = generationState.run(async directory => {
     let firstResult: { path: string; mimeType: string } | undefined;
     if (batchCount === 1) {
-      const [result] = await generationState.generate("image", { ...input, directory }, controller.signal);
+      const [result] = await generationState.generate("image", { ...input, directory }, controller.signal, recoveryData);
       firstResult = result;
     } else {
-      const settled = await Promise.allSettled(
-        Array.from({ length: batchCount }, () => generationState.generate("image", { ...input, directory }, controller.signal)),
+      const batchResults = await generationState.generateBatch(
+        "image",
+        Array.from({ length: batchCount }, () => ({ input: { ...input, directory }, recoveryData })),
+        controller.signal,
       );
       controller.signal.throwIfAborted();
-      const succeeded = settled.flatMap(item => item.status === "fulfilled" ? item.value : []);
-      if (!succeeded.length) {
-        const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
-        throw failed?.reason ?? new Error("供应商未返回图片");
-      }
-      firstResult = succeeded[0];
+      firstResult = batchResults.flat()[0];
     }
     controller.signal.throwIfAborted();
     if (!firstResult) throw new Error("供应商未返回图片");
-    applyLookImage({ url: firstResult.path, mimeType: firstResult.mimeType });
+    applyLookImage({ url: firstResult.path, mimeType: firstResult.mimeType }, lookId);
   })
     .catch(error => showNodeError(error, "角色形象生成失败"))
     .finally(() => { generationController = undefined; });

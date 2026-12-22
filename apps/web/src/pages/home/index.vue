@@ -94,7 +94,7 @@ import axios from "axios";
 import { computed, defineAsyncComponent, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useSceneNode } from "./pages/trumanMap/sceneNode";
 import { useTenantFeature, useTenantItems } from "@/pages/multiTenant/tenantUi";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, type ScrollbarInstance } from "element-plus";
 import { IconHome, IconCompass, IconFolder, IconPuzzle } from "@tabler/icons-vue";
 import { findNodeModel } from "@toonflow/nodes-scaffold/nodeAi";
@@ -132,6 +132,19 @@ const mobileConnectVisible = ref(false);
 const sidebarCollapsed = ref(false);
 const pageScroll = ref<ScrollbarInstance>();
 const backgroundScrollTop = ref(0);
+const route = useRoute();
+const router = useRouter();
+const localOnlySections = new Set(["quickImage", "quickVideo", "assets", "pluginMarket"]);
+function normalizeSection(value: unknown): string {
+  const section = typeof value === "string" ? value : "";
+  if (!section || section === "home") return "home";
+  if (section === "projects") return "projects";
+  if (section === "explore") return communityAvailable.value ? "explore" : "home";
+  if (localOnlySections.has(section)) return publicWeb.value ? "home" : section;
+  if (section === "trumanMap") return trumanAvailable.value ? "trumanMap" : "home";
+  if (tenantPages.value.some(page => page.key === section)) return section;
+  return "home";
+}
 const activeSection = ref("home");
 const tenantMenu = useTenantItems("home.menu");
 const tenantPages = useTenantItems("home.page");
@@ -146,11 +159,20 @@ const sceneNode = useSceneNode(() => scenePage.value?.saveBeforeChange());
 const trumanAvailable = computed(() => !!sceneNode.value);
 watch(trumanAvailable, available => {
   if (!available && activeSection.value === "trumanMap") showSection("home");
+  else if (available && route.path === "/home" && route.query.section === "trumanMap") activeSection.value = "trumanMap";
 });
 watch(() => site.value.announcement, () => { if (publicWeb.value) void loadAdvertisements(); });
 watch(communityAvailable, available => {
   if (!available && activeSection.value === "explore") showSection("home");
 });
+watch(
+  () => [route.path, route.query.section, tenantPages.value.map(page => page.key).join(",")] as const,
+  ([path, section]) => {
+    if (path !== "/home") return;
+    activeSection.value = normalizeSection(section);
+  },
+  { immediate: true },
+);
 const homeSections = computed(() => [
   { id: "projects", label: "项目", icon: IconFolder },
   ...tenantPages.value.map(page => ({ id: page.key, label: page.label, icon: page.icon ?? IconPuzzle })),
@@ -158,7 +180,6 @@ const homeSections = computed(() => [
 ]);
 const mobileConnect = defineAsyncComponent(() => import("@/components/mobileConnect.vue"));
 const pluginMarket = defineAsyncComponent(() => import("@/components/settings/panels/pluginMarket/index.vue"));
-const router = useRouter();
 // 插件市场只在单机首页；多租户的插件由超管在管理后台安装。
 const pageLifetime = new AbortController();
 const creating = ref(false);
@@ -311,8 +332,17 @@ async function activateAdvertisement(advertisement: HomeAdvertisement) {
 }
 
 function showSection(section: string) {
-  activeSection.value = section === "explore" && !communityAvailable.value ? "home" : section;
+  const next = normalizeSection(section);
+  activeSection.value = next;
   pageScroll.value?.setScrollTop(0);
+  if (route.path !== "/home") return;
+  const current = typeof route.query.section === "string" ? route.query.section : undefined;
+  const target = next === "home" ? undefined : next;
+  if (current === target) return;
+  const nextQuery = { ...route.query };
+  if (target) nextQuery.section = target;
+  else delete nextQuery.section;
+  void router.replace({ path: "/home", query: nextQuery });
 }
 
 function openScene(directory: string) {

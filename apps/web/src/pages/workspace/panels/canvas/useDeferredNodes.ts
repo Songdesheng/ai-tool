@@ -61,9 +61,20 @@ export function useDeferredNodes(flow: ReturnType<typeof useVueFlow>) {
     return left < width && top < height && left > -estimatedSize * zoom && top > -estimatedSize * zoom;
   }
 
+  function hasPendingMediaTask(node?: GraphNode) {
+    const raw = (node?.data as { mediaTask?: unknown } | undefined)?.mediaTask;
+    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    return list.some(item => {
+      if (!item || typeof item !== "object") return false;
+      const task = item as { state?: string; applied?: boolean };
+      return task.state !== "failed" && task.state !== "cancelled" && (task.state !== "succeeded" || !task.applied);
+    });
+  }
+
   // 在节点组件的 setup 里调用，返回节点是否还在等待挂载。
+  // 带有未完成生成任务的节点不延后挂载，确保刷新打开画布后立即续接或回显结果。
   function defer(node?: GraphNode) {
-    const deferred = shallowRef(!!node && !node.parentNode && !isNear(node));
+    const deferred = shallowRef(!!node && !node.parentNode && !isNear(node) && !hasPendingMediaTask(node));
     if (node && deferred.value) {
       pending.set(node.id, () => { deferred.value = false; });
       onScopeDispose(() => pending.delete(node.id));

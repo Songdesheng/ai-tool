@@ -1,7 +1,7 @@
 <template>
   <div
     class="quickStudio"
-    :class="[mediaType === 'video' ? 'themeVideo' : 'themeImage', { hasHistory: history.length > 0 }]"
+    :class="[mediaType === 'video' ? 'themeVideo' : 'themeImage', { hasHistory: history.length > 0 || pendingTasks.length > 0 }]"
     @dragover.prevent="handleDragOver"
     @dragleave="handleDragLeave"
     @drop.prevent="handleDrop">
@@ -440,9 +440,10 @@
                 v-if="generating"
                 type="button"
                 class="submitPill stopping"
+                :disabled="submitting || cancellingAll"
                 @click="cancelGeneration">
                 <icon-player-stop-filled :size="15" aria-hidden="true" />
-                <span>停止 · {{ formattedElapsed }}</span>
+                <span>{{ pendingTasks.length > 1 ? "停止全部" : "停止" }} · {{ formattedElapsed }}</span>
               </button>
 
               <button
@@ -483,7 +484,7 @@
           <header class="libraryHeader">
             <div class="libraryTitle">
               <span>{{ mediaType === "image" ? "本地图片作品库" : "本地视频作品库" }}</span>
-              <span class="libraryMeta">（共 {{ history.length }} {{ mediaType === "image" ? "组" : "条" }}，已自动转存永不过期）</span>
+              <span class="libraryMeta">（共 {{ history.length }} {{ mediaType === "image" ? "组" : "条" }}<template v-if="pendingTasks.length">，{{ pendingTasks.length }} 个生成中</template>，已自动转存永不过期）</span>
             </div>
             <div class="libraryActions">
               <button type="button" class="ghostAction" @click="presetsExpanded = !presetsExpanded">
@@ -498,22 +499,33 @@
           </header>
 
           <div class="worksGrid">
-            <article v-if="generating" class="workCard pendingCard">
+            <article v-for="task in pendingTasks" :key="task.taskId" class="workCard pendingCard">
               <div class="workStage pendingStage">
                 <div class="pendingPulse">
                   <icon-loader2 class="spinIcon" :size="26" aria-hidden="true" />
-                  <span class="pendingTimer">{{ formattedElapsed }}</span>
+                  <span class="pendingTimer">{{ formatTaskElapsed(task) }}</span>
                 </div>
-                <span class="stageRatioBadge">{{ ratio }}</span>
+                <span v-if="task.ratio" class="stageRatioBadge">{{ task.ratio }}</span>
               </div>
               <div class="workBody">
                 <div class="workTitleRow">
                   <span class="workTitleText">正在生成{{ mediaType === "image" ? "图片" : "视频" }}…</span>
                 </div>
-                <p class="workPrompt">{{ prompt.trim() }}</p>
+                <p class="workPrompt" :title="task.prompt">{{ task.prompt }}</p>
                 <div class="workFoot">
-                  <span class="workModelChip">{{ selectedModel?.label }}</span>
-                  <span class="workPendingTip">生成中</span>
+                  <span class="workModelChip" :title="task.modelLabel">{{ task.modelLabel }}</span>
+                  <div class="workActions">
+                    <span class="workPendingTip">生成中</span>
+                    <button
+                      type="button"
+                      class="iconActionButton danger"
+                      title="停止该任务"
+                      aria-label="停止该任务"
+                      :disabled="cancellingIds.has(task.taskId)"
+                      @click="cancelSingleTask(task.taskId)">
+                      <icon-player-stop-filled :size="13" />
+                    </button>
+                  </div>
                 </div>
               </div>
             </article>
@@ -681,14 +693,19 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import videoPlayer from "@/components/videoPlayer.vue";
 import quickStudioPicker from "./quickStudioPicker.vue";
 import {
+  cancelQuickMediaTasks,
   ensureQuickStudioDirectory,
   loadQuickHistory,
+  loadQuickPendingTasks,
+  queryQuickMediaTaskStatus,
   queryQuickPrice,
-  runQuickMediaGeneration,
   saveQuickHistory,
+  saveQuickPendingTasks,
+  startQuickMediaTask,
   uploadQuickReference,
   type QuickHistoryItem,
   type QuickMediaType,
+  type QuickPendingTask,
   type QuickPriceQuote,
   type QuickReferenceFile,
 } from "./quickStudioStore";
@@ -791,10 +808,15 @@ const uploading = ref(false);
 const dragActive = ref(false);
 
 const history = ref<QuickHistoryItem[]>([]);
+const pendingTasks = ref<QuickPendingTask[]>([]);
 const historyLoading = ref(false);
 const presetsExpanded = ref(false);
-const generating = ref(false);
-const elapsedSeconds = ref(0);
+const submitting = ref(false);
+const cancellingIds = ref(new Set<string>());
+const cancellingAll = ref(false);
+const nowTick = ref(Date.now());
+const taskStartedAt = ref<Record<string, number>>({});
+const generating = computed(() => submitting.value || pendingTasks.value.length > 0);
 const priceQuote = ref<QuickPriceQuote | null>(null);
 const previewImageUrl = ref("");
 const previewVideoVisible = ref(false);
@@ -804,7 +826,10 @@ const editingTitleId = ref<string | null>(null);
 const editingTitleText = ref("");
 const titleInputRef = ref<HTMLInputElement | HTMLInputElement[]>();
 
-let generateController: AbortController | undefined;
+let pollController: AbortController | undefined;
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let polling = false;
+let unmounted = false;
 let priceController: AbortController | undefined;
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let dragDepth = 0;
@@ -876,7 +901,7 @@ const videoRatioOptions = computed(() => {
 
 const activeRatioOptions = computed(() => (props.mediaType === "image" ? imageRatioOptions.value : videoRatioOptions.value));
 const activePresets = computed(() => (props.mediaType === "image" ? imagePresets : videoPresets));
-const showPresets = computed(() => (!history.length && !generating.value) || presetsExpanded.value);
+const showPresets = computed(() => (!history.value.length && !generating.value) || presetsExpanded.value);
 
 const canSubmit = computed(() => !!selectedModel.value && !!prompt.value.trim() && !generating.value && !uploading.value);
 
@@ -887,11 +912,22 @@ const submitLabel = computed(() => {
   return priceQuote.value?.price ? `立即生成 · ${priceQuote.value.price}` : "立即生成";
 });
 
-const formattedElapsed = computed(() => {
-  const total = elapsedSeconds.value;
-  const mm = String(Math.floor(total / 60)).padStart(2, "0");
-  const ss = String(total % 60).padStart(2, "0");
+function formatDurationClock(totalSeconds: number) {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mm = String(Math.floor(safe / 60)).padStart(2, "0");
+  const ss = String(safe % 60).padStart(2, "0");
   return `${mm}:${ss}`;
+}
+
+function formatTaskElapsed(task: QuickPendingTask) {
+  const startedAt = taskStartedAt.value[task.taskId] ?? task.createdAt;
+  return formatDurationClock((nowTick.value - startedAt) / 1000);
+}
+
+const formattedElapsed = computed(() => {
+  if (!pendingTasks.value.length) return "00:00";
+  const earliest = Math.min(...pendingTasks.value.map(task => taskStartedAt.value[task.taskId] ?? task.createdAt));
+  return formatDurationClock((nowTick.value - earliest) / 1000);
 });
 
 function parseRatio(value: string) {
@@ -1018,8 +1054,28 @@ async function loadModels() {
 async function refreshHistory() {
   historyLoading.value = true;
   try {
-    studioDirectory.value = await ensureQuickStudioDirectory();
-    history.value = await loadQuickHistory(studioDirectory.value, props.mediaType);
+    const dir = await ensureQuickStudioDirectory();
+    if (unmounted) return;
+    studioDirectory.value = dir;
+    const [loadedHistory, loadedPending] = await Promise.all([
+      loadQuickHistory(dir, props.mediaType),
+      loadQuickPendingTasks(dir, props.mediaType),
+    ]);
+    if (unmounted) return;
+    history.value = loadedHistory;
+    // 保留本页刚提交但尚未轮询完的新任务，同时补入磁盘上的未完成任务。
+    const mergedPending = new Map<string, QuickPendingTask>();
+    for (const task of pendingTasks.value) mergedPending.set(task.taskId, task);
+    for (const task of loadedPending) {
+      if (!mergedPending.has(task.taskId)) mergedPending.set(task.taskId, task);
+    }
+    pendingTasks.value = [...mergedPending.values()].sort((a, b) => b.createdAt - a.createdAt);
+    if (pendingTasks.value.length) {
+      ensureTicker();
+      void pollPendingTasks(true);
+    } else {
+      stopTicker();
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "读取生成记录失败");
   } finally {
@@ -1273,58 +1329,202 @@ async function handlePaste(event: ClipboardEvent) {
   await ingestImageFiles(files, "refs");
 }
 
-function startTimer() {
-  clearInterval(elapsedTimer);
-  elapsedSeconds.value = 0;
-  const startedAt = Date.now();
+function ensureTicker() {
+  if (elapsedTimer) return;
+  nowTick.value = Date.now();
   elapsedTimer = setInterval(() => {
-    elapsedSeconds.value = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    nowTick.value = Date.now();
   }, 1000);
 }
 
-function stopTimer() {
+function stopTicker() {
   clearInterval(elapsedTimer);
   elapsedTimer = undefined;
 }
 
-function cancelGeneration() {
-  generateController?.abort();
+function clearPollTimer() {
+  clearTimeout(pollTimer);
+  pollTimer = undefined;
+}
+
+function schedulePoll(delay = 2000) {
+  clearPollTimer();
+  if (unmounted || !pendingTasks.value.length) return;
+  pollTimer = setTimeout(() => {
+    pollTimer = undefined;
+    void pollPendingTasks(false);
+  }, delay);
+}
+
+async function pollPendingTasks(resume = false) {
+  if (unmounted || polling) return;
+  const dir = studioDirectory.value;
+  const snapshot = [...pendingTasks.value];
+  if (!dir || !snapshot.length) {
+    stopTicker();
+    return;
+  }
+  polling = true;
+  clearPollTimer();
+  const controller = new AbortController();
+  pollController = controller;
+  let retryDelay = 2000;
+  try {
+    const statuses = await queryQuickMediaTaskStatus(
+      dir,
+      snapshot.map(task => task.taskId),
+      resume,
+      controller.signal,
+    );
+    if (unmounted || controller.signal.aborted) return;
+    const byId = new Map(statuses.map(item => [item.taskId, item]));
+    const completedEntries: QuickHistoryItem[] = [];
+    const settledIds = new Set<string>();
+    const errorMessages: string[] = [];
+    const existingPaths = new Set(history.value.map(item => item.path));
+    const nextStartedAt = { ...taskStartedAt.value };
+
+    for (const task of snapshot) {
+      const status = byId.get(task.taskId);
+      if (!status) continue;
+      if (typeof status.elapsed === "number") {
+        nextStartedAt[task.taskId] = Math.min(nextStartedAt[task.taskId] ?? Infinity, Date.now() - status.elapsed);
+      }
+      if (status.result) {
+        if (status.result.code === 200 && status.result.data?.length) {
+          for (const file of status.result.data) {
+            if (existingPaths.has(file.path)) continue;
+            existingPaths.add(file.path);
+            completedEntries.push({
+              id: crypto.randomUUID(),
+              mediaType: task.mediaType,
+              path: file.path,
+              mimeType: file.mimeType,
+              prompt: task.prompt,
+              modelKey: task.modelKey,
+              modelLabel: task.modelLabel,
+              providerLabel: task.providerLabel,
+              ratio: task.ratio,
+              ...(task.mediaType === "image"
+                ? { size: task.size }
+                : { resolution: task.resolution, duration: task.duration }),
+              createdAt: Date.now(),
+            });
+          }
+          settledIds.add(task.taskId);
+        } else {
+          settledIds.add(task.taskId);
+          // 499 为主动取消，404 为提交前页面中断未送达后端，这两种不弹异常错误。
+          if (status.result.code !== 499 && status.result.code !== 404 && status.result.message) {
+            errorMessages.push(status.result.message);
+          }
+        }
+      } else if (status.state === "interrupted" && status.resumable === false) {
+        settledIds.add(task.taskId);
+        errorMessages.push("上次生成已中断，请重新生成");
+      }
+    }
+
+    taskStartedAt.value = nextStartedAt;
+
+    if (completedEntries.length) {
+      history.value = [...completedEntries, ...history.value];
+      // 先将成品写入 history.json，确认落盘后再移除 pendingTasks，避免极端断电丢图。
+      await saveQuickHistory(dir, props.mediaType, history.value);
+    }
+
+    if (settledIds.size) {
+      pendingTasks.value = pendingTasks.value.filter(task => !settledIds.has(task.taskId));
+      const cleanedStartedAt: Record<string, number> = {};
+      for (const task of pendingTasks.value) {
+        if (taskStartedAt.value[task.taskId] !== undefined) cleanedStartedAt[task.taskId] = taskStartedAt.value[task.taskId]!;
+      }
+      taskStartedAt.value = cleanedStartedAt;
+      await saveQuickPendingTasks(dir, props.mediaType, pendingTasks.value).catch(() => {});
+    }
+
+    if (completedEntries.length) {
+      ElMessage.success(`已生成 ${completedEntries.length} ${props.mediaType === "image" ? "张图片" : "条视频"}`);
+    }
+    if (errorMessages.length) {
+      ElMessage.error(errorMessages[0]!);
+    }
+  } catch {
+    if (!unmounted && !controller.signal.aborted) {
+      retryDelay = 3000;
+    }
+  } finally {
+    if (pollController === controller) pollController = undefined;
+    polling = false;
+    if (!unmounted && pendingTasks.value.length) {
+      ensureTicker();
+      schedulePoll(retryDelay);
+    } else if (!pendingTasks.value.length) {
+      stopTicker();
+    }
+  }
+}
+
+async function cancelSingleTask(taskId: string) {
+  const dir = studioDirectory.value;
+  if (!dir || cancellingIds.value.has(taskId)) return;
+  cancellingIds.value = new Set([...cancellingIds.value, taskId]);
+  try {
+    await cancelQuickMediaTasks(dir, [taskId]);
+    pendingTasks.value = pendingTasks.value.filter(task => task.taskId !== taskId);
+    await saveQuickPendingTasks(dir, props.mediaType, pendingTasks.value).catch(() => {});
+    if (!pendingTasks.value.length) {
+      clearPollTimer();
+      stopTicker();
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "停止任务失败");
+  } finally {
+    const next = new Set(cancellingIds.value);
+    next.delete(taskId);
+    cancellingIds.value = next;
+  }
+}
+
+async function cancelGeneration() {
+  const dir = studioDirectory.value;
+  const ids = pendingTasks.value.map(task => task.taskId);
+  if (!dir || !ids.length || cancellingAll.value) return;
+  cancellingAll.value = true;
+  cancellingIds.value = new Set([...cancellingIds.value, ...ids]);
+  try {
+    await cancelQuickMediaTasks(dir, ids);
+    const idSet = new Set(ids);
+    pendingTasks.value = pendingTasks.value.filter(task => !idSet.has(task.taskId));
+    await saveQuickPendingTasks(dir, props.mediaType, pendingTasks.value).catch(() => {});
+    if (!pendingTasks.value.length) {
+      clearPollTimer();
+      stopTicker();
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "停止生成失败");
+  } finally {
+    const next = new Set(cancellingIds.value);
+    for (const id of ids) next.delete(id);
+    cancellingIds.value = next;
+    cancellingAll.value = false;
+  }
 }
 
 async function submitGeneration() {
   if (!canSubmit.value) return;
   const choice = selectedModel.value;
   if (!choice) return;
-  generating.value = true;
-  startTimer();
-  const controller = new AbortController();
-  generateController = controller;
+  submitting.value = true;
   try {
     const dir = studioDirectory.value || (studioDirectory.value = await ensureQuickStudioDirectory());
     const payload = buildRequestPayload(true);
     if (!payload) return;
     const count = props.mediaType === "image" ? imageCount.value : 1;
-    let results: Array<{ path: string; mimeType: string; mediaType: string }> = [];
-    if (count === 1) {
-      results = await runQuickMediaGeneration(payload, controller.signal);
-    } else {
-      const settled = await Promise.allSettled(
-        Array.from({ length: count }, () => runQuickMediaGeneration(payload, controller.signal)),
-      );
-      controller.signal.throwIfAborted();
-      results = settled.flatMap(item => (item.status === "fulfilled" ? item.value : []));
-      if (!results.length) {
-        const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
-        throw failed?.reason ?? new Error("生成失败");
-      }
-    }
-    if (!results.length) throw new Error("供应商未返回结果");
     const now = Date.now();
-    const newEntries: QuickHistoryItem[] = results.map(file => ({
-      id: crypto.randomUUID(),
+    const newTasks: QuickPendingTask[] = Array.from({ length: count }, () => ({
+      taskId: crypto.randomUUID(),
       mediaType: props.mediaType,
-      path: file.path,
-      mimeType: file.mimeType,
       prompt: prompt.value.trim(),
       modelKey: modelKey.value,
       modelLabel: choice.label,
@@ -1335,17 +1535,49 @@ async function submitGeneration() {
         : { resolution: videoResolution.value, duration: videoDuration.value }),
       createdAt: now,
     }));
-    history.value = [...newEntries, ...history.value];
-    await saveQuickHistory(dir, props.mediaType, history.value);
-    ElMessage.success(`已生成 ${newEntries.length} ${props.mediaType === "image" ? "张图片" : "条视频"}`);
+
+    // 先落盘再发单，确保提交后立刻刷新页面也能找回并复查这批任务。
+    pendingTasks.value = [...newTasks, ...pendingTasks.value];
+    const nextStartedAt = { ...taskStartedAt.value };
+    for (const task of newTasks) nextStartedAt[task.taskId] = now;
+    taskStartedAt.value = nextStartedAt;
+    await saveQuickPendingTasks(dir, props.mediaType, pendingTasks.value);
+    ensureTicker();
+
+    const settled = await Promise.allSettled(
+      newTasks.map(task => startQuickMediaTask(payload, task.taskId)),
+    );
+    if (unmounted) return;
+
+    const rejectedIds = new Set<string>();
+    let firstRejectMessage = "";
+    settled.forEach((result, index) => {
+      if (result.status === "rejected") {
+        const reason = result.reason as { mediaTaskRejected?: boolean; message?: string } | undefined;
+        if (reason?.mediaTaskRejected) {
+          rejectedIds.add(newTasks[index]!.taskId);
+          if (!firstRejectMessage) firstRejectMessage = reason.message || "提交生成失败";
+        }
+      }
+    });
+
+    if (rejectedIds.size) {
+      pendingTasks.value = pendingTasks.value.filter(task => !rejectedIds.has(task.taskId));
+      await saveQuickPendingTasks(dir, props.mediaType, pendingTasks.value).catch(() => {});
+      ElMessage.error(firstRejectMessage || "提交生成失败");
+    }
+
+    if (pendingTasks.value.length) {
+      schedulePoll(1200);
+    } else {
+      stopTicker();
+    }
   } catch (error) {
-    if (!controller.signal.aborted) {
-      ElMessage.error(error instanceof Error ? error.message : "生成失败，请重试");
+    if (!unmounted) {
+      ElMessage.error(error instanceof Error ? error.message : "提交生成失败，请重试");
     }
   } finally {
-    stopTimer();
-    generating.value = false;
-    generateController = undefined;
+    submitting.value = false;
   }
 }
 
@@ -1426,15 +1658,20 @@ onMounted(() => {
 });
 
 watch(() => props.active, active => {
-  if (active && !models.value.length) void loadModels();
+  if (!active) return;
+  if (!models.value.length) void loadModels();
+  if (pendingTasks.value.length && !polling) void pollPendingTasks(false);
 });
 
 onBeforeUnmount(() => {
+  // 页面卸载或刷新时只停止本地轮询，绝不取消后端正在执行的生成任务。
+  unmounted = true;
   window.removeEventListener("toonflow:provider-config-changed", onProviderChanged);
   clearTimeout(quoteTimer);
-  stopTimer();
+  clearPollTimer();
+  stopTicker();
   priceController?.abort();
-  generateController?.abort();
+  pollController?.abort();
 });
 </script>
 

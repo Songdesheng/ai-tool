@@ -33,6 +33,34 @@ export type QuickPriceQuote = {
   totalAmount?: number;
 };
 
+export type QuickPendingTask = {
+  taskId: string;
+  mediaType: QuickMediaType;
+  prompt: string;
+  modelKey: string;
+  modelLabel: string;
+  providerLabel: string;
+  ratio: string;
+  size?: string;
+  resolution?: string;
+  duration?: number;
+  createdAt: number;
+};
+
+export type QuickMediaTaskResult = {
+  code: number;
+  data: Array<{ path: string; mimeType: string; mediaType: string }> | null;
+  message: string;
+};
+
+export type QuickMediaTaskStatus = {
+  taskId: string;
+  state: "running" | "interrupted" | "succeeded" | "failed" | "cancelled";
+  resumable?: boolean;
+  elapsed?: number;
+  result?: QuickMediaTaskResult;
+};
+
 type WorkspaceListResult = {
   path: string;
   absolutePath: string;
@@ -90,6 +118,31 @@ export async function loadQuickHistory(directory: string, mediaType: QuickMediaT
   }
 }
 
+function pendingTasksPath(mediaType: QuickMediaType) {
+  return mediaType === "image" ? "images/pendingTasks.json" : "videos/pendingTasks.json";
+}
+
+export async function loadQuickPendingTasks(directory: string, mediaType: QuickMediaType, signal?: AbortSignal): Promise<QuickPendingTask[]> {
+  const files = useWorkspaceFiles(directory);
+  try {
+    const data = await files.readJson<unknown>(pendingTasksPath(mediaType), signal);
+    if (!Array.isArray(data)) return [];
+    return data.filter((item): item is QuickPendingTask =>
+      !!item && typeof item === "object"
+      && typeof (item as QuickPendingTask).taskId === "string"
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((item as QuickPendingTask).taskId),
+    );
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return [];
+  }
+}
+
+export async function saveQuickPendingTasks(directory: string, mediaType: QuickMediaType, tasks: QuickPendingTask[]) {
+  const files = useWorkspaceFiles(directory);
+  await files.writeJson(pendingTasksPath(mediaType), tasks);
+}
+
 export async function saveQuickHistory(directory: string, mediaType: QuickMediaType, items: QuickHistoryItem[]) {
   const files = useWorkspaceFiles(directory);
   await files.writeJson(historyPath(mediaType), items);
@@ -125,23 +178,61 @@ export async function queryQuickPrice(
   return body.data ?? null;
 }
 
-export async function runQuickMediaGeneration(
-  payload: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<Array<{ path: string; mimeType: string; mediaType: string }>> {
-  const response = await fetch("/api/ai/media/generate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-    body: JSON.stringify(payload),
-    signal,
-  });
+const rejectedStatuses = new Set([400, 401, 403, 404, 405, 413, 415, 422, 429]);
+
+async function readApiResponse<T>(response: Response, fallbackMessage: string): Promise<T> {
   const text = await response.text();
   const parsed = (() => {
-    try { return JSON.parse(text.trim()); }
+    try { return JSON.parse(text.trim()) as { code?: number; data?: T; message?: string }; }
     catch { return null; }
   })();
   if (!response.ok || !parsed || parsed.code !== 200) {
-    throw new Error(parsed?.message || `生成失败（HTTP ${response.status}）`);
+    const err = new Error(parsed?.message || `${fallbackMessage}（HTTP ${response.status}）`);
+    if (rejectedStatuses.has(response.status)) Object.assign(err, { mediaTaskRejected: true, status: response.status });
+    else Object.assign(err, { status: response.status });
+    throw err;
   }
-  return Array.isArray(parsed.data) ? parsed.data : [];
+  return parsed.data as T;
+}
+
+export async function startQuickMediaTask(
+  payload: Record<string, unknown>,
+  taskId: string,
+): Promise<{ taskId: string }> {
+  const response = await fetch("/api/ai/media/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+    body: JSON.stringify({ ...payload, taskId }),
+    signal: AbortSignal.timeout(30000),
+  });
+  return readApiResponse<{ taskId: string }>(response, "提交生成任务失败");
+}
+
+export async function queryQuickMediaTaskStatus(
+  directory: string,
+  taskIds: string[],
+  resume = false,
+  signal?: AbortSignal,
+): Promise<QuickMediaTaskStatus[]> {
+  const response = await fetch("/api/ai/media/tasks/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+    body: JSON.stringify({ directory, taskIds, ...(resume ? { resume: true } : {}) }),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+  });
+  return readApiResponse<QuickMediaTaskStatus[]>(response, "查询任务状态失败");
+}
+
+export async function cancelQuickMediaTasks(
+  directory: string,
+  taskIds: string[],
+): Promise<void> {
+  if (!taskIds.length) return;
+  const response = await fetch("/api/ai/media/tasks/cancel", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+    body: JSON.stringify({ directory, taskIds }),
+    signal: AbortSignal.timeout(10000),
+  });
+  await readApiResponse(response, "取消生成任务失败");
 }
