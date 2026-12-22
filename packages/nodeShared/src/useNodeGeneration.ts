@@ -60,7 +60,14 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   let attemptedTaskId = "";
   const status = ref<"idle" | "preparing" | "running" | "succeeded" | "failed">("idle");
   // 本机等待中的任务进度：开始时间按服务端报的已用时长折算成本机时间，不写进画布。
-  const progress = shallowRef<{ startedAt: number }>();
+  const progress = shallowRef<{ startedAt: number; percent?: number; stage?: string }>();
+  const stageText = computed(() => {
+    const current = progress.value;
+    if (!current) return undefined;
+    if (current.stage && current.percent !== undefined) return `${current.stage} ${current.percent}%`;
+    if (current.percent !== undefined) return `生成中 ${current.percent}%`;
+    return current.stage || undefined;
+  });
   const error = ref("");
   const cancelling = ref(false);
   // 多人协同：其他成员的任务只显示进行中，本机不复查、不取消服务端任务，结果随对方的画布修改同步过来；停止只标记取消，由提交方取消服务端任务。
@@ -151,8 +158,15 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
         if (value.nodeId && value.nodeId !== id) throw new Error("生成任务不属于当前节点");
         if (value.canvasPath && value.canvasPath !== task.canvasPath) throw new Error("生成任务的原画布归属不一致");
         // ACT: 每次查询的网络延迟不同，开始时间只往前取，显示的秒数不会倒退。
-        if (typeof value.elapsed === "number" && savedTasks()[0]?.taskId === task.taskId) {
-          progress.value = { startedAt: Math.min(progress.value?.startedAt ?? Infinity, Date.now() - value.elapsed) };
+        if (savedTasks()[0]?.taskId === task.taskId) {
+          const startedAt = typeof value.elapsed === "number"
+            ? Math.min(progress.value?.startedAt ?? Infinity, Date.now() - value.elapsed)
+            : progress.value?.startedAt ?? Date.now();
+          progress.value = {
+            startedAt,
+            ...(value.progress !== undefined ? { percent: value.progress } : {}),
+            ...(value.stage ? { stage: value.stage } : {}),
+          };
         }
         const before = JSON.stringify([task.state, task.resumable, task.providerData]);
         if (value.state) task.state = value.state;
@@ -376,5 +390,5 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   }, { deep: true, flush: "sync" });
   onScopeDispose(() => lifetime.abort());
 
-  return { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, run, generate, generateBatch, resume, cancel: cancelGeneration };
+  return { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, stageText, run, generate, generateBatch, resume, cancel: cancelGeneration };
 }

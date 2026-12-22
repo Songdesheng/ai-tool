@@ -160,6 +160,10 @@ export type NodeMediaTaskStatus = {
   result?: MediaTaskResult;
   /** 进行中任务已用的毫秒数，从提交任务算起。 */
   elapsed?: number;
+  /** 上游或宿主上报的 0–100 实时进度百分比。 */
+  progress?: number;
+  /** 当前实时执行阶段文案。 */
+  stage?: string;
 };
 export type NodeMediaTaskOptions = {
   taskId?: string;

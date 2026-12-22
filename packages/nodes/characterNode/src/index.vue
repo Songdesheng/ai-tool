@@ -3,7 +3,7 @@
     v-bind="nodeProps"
     class="characterSkeleton"
     :titleDetail="resolution"
-    :processing="running || uploading"
+    :processing="running ? (stageText || true) : uploading"
     v-model:bottomVisible="node.selected"
     :topVisible="node.selected"
     topWidth="max-content"
@@ -460,7 +460,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return all;
   },
 });
-const { generating, running, costBlocked, pendingRecovery, cancelling } = generationState;
+const { generating, running, costBlocked, pendingRecovery, cancelling, stageText } = generationState;
 
 watch(generating, value => {
   if (!value && (modelsRefreshPending || !models.value.length)) void refreshProviderModels();

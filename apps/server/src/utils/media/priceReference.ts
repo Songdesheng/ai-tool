@@ -94,7 +94,7 @@ async function loadPriceReference(cwd: string, reference: MediaReference, mediaT
   signal?.throwIfAborted();
   const info = await stat(path);
   signal?.throwIfAborted();
-  if (!info.isFile() || !info.size || info.size > 100 * 1024 * 1024) throw new Error("参考媒体须为不超过 100 MB 的非空文件");
+  if (!info.isFile() || !info.size || info.size > 500 * 1024 * 1024) throw new Error("参考媒体须为不超过 500 MB 的非空文件");
   const config = JSON.stringify(conf.get("settings", {}).ffmpeg ?? {});
   const key = JSON.stringify([path, reference.mimeType, mediaType, config]);
   const revision = `${info.mtimeMs}:${info.ctimeMs}:${info.size}`;

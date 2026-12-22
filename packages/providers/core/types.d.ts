@@ -44,12 +44,21 @@ type ProviderConfig<TRules extends readonly ProviderFormRule[]> = {
 type ProviderTaskValue = null | boolean | number | string | ProviderTaskValue[] | { [key: string]: ProviderTaskValue };
 /** 可持久化的恢复数据；不得包含密钥、请求凭据、二进制或运行时对象。 */
 type ProviderTaskData = { [key: string]: ProviderTaskValue };
+/** 仅用于实时展示的进度信息，不持久化到磁盘。 */
+interface ProviderProgress {
+  /** 0–100 的整数进度百分比；无法取得真实百分比时省略。 */
+  progress?: number;
+  /** 当前阶段说明，例如“排队中”“渲染生成中”“下载成片中”。 */
+  stage?: string;
+}
 
 interface ProviderContext<TConfig = Record<string, unknown>> {
   config: TConfig;
   signal?: AbortSignal;
   /** 异步任务接单后立即等待保存；旧宿主缺省此能力，使用可选链调用。 */
   saveTaskData?: (data: ProviderTaskData) => Promise<void>;
+  /** 实时上报生成进度或阶段说明；旧宿主缺省此能力，使用可选链调用。 */
+  reportProgress?: (info: ProviderProgress) => void;
   /** 宿主直接注入工具，供应商无需 import；FFmpeg 为按需安装的插件能力。 */
   tool: ProviderTools;
 }

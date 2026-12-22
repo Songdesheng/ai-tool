@@ -11,8 +11,8 @@ export async function createMediaPreview(source: string, kind: MediaPreviewKind,
     const details = await original.json().catch(() => null) as { message?: string } | null;
     throw new Error(details?.message || "无法读取原文件以生成兼容预览");
   }
-  const maxBytes = 100 * 1024 * 1024;
-  const sizeError = "兼容预览仅支持 100 MB 以内的非空媒体文件";
+  const maxBytes = 500 * 1024 * 1024;
+  const sizeError = "兼容预览仅支持 500 MB 以内的非空媒体文件";
   if (Number(original.headers.get("content-length")) > maxBytes) {
     await original.body?.cancel();
     throw new Error(sizeError);

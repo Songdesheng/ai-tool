@@ -42,7 +42,7 @@ export async function commitMedia(root: string, project: string, result: string,
     const file = join(result, basename(path));
     const target = await resolveWorkspacePath(root, path, retake);
     const info = await lstat(file);
-    if (!info.isFile() || !info.size || info.size > 100 * 1024 * 1024) throw new Error("媒体处理结果无效或超过 100 MB");
+    if (!info.isFile() || !info.size || info.size > 500 * 1024 * 1024) throw new Error("媒体处理结果无效或超过 500 MB");
     bytes += info.size;
     pending.push({ file, target: target.path });
   }

@@ -443,7 +443,7 @@
                 :disabled="submitting || cancellingAll"
                 @click="cancelGeneration">
                 <icon-player-stop-filled :size="15" aria-hidden="true" />
-                <span>{{ pendingTasks.length > 1 ? "停止全部" : "停止" }} · {{ formattedElapsed }}</span>
+                <span>{{ activePendingTasks.length > 1 ? "停止全部" : "停止" }} · {{ formattedElapsed }}</span>
               </button>
 
               <button
@@ -480,11 +480,11 @@
           </div>
         </section>
 
-        <section v-if="history.length || generating" class="librarySection" aria-label="本地作品库">
+        <section v-if="history.length || generating || pendingTasks.length" class="librarySection" aria-label="本地作品库">
           <header class="libraryHeader">
             <div class="libraryTitle">
               <span>{{ mediaType === "image" ? "本地图片作品库" : "本地视频作品库" }}</span>
-              <span class="libraryMeta">（共 {{ history.length }} {{ mediaType === "image" ? "组" : "条" }}<template v-if="pendingTasks.length">，{{ pendingTasks.length }} 个生成中</template>，已自动转存永不过期）</span>
+              <span class="libraryMeta">（共 {{ history.length }} {{ mediaType === "image" ? "组" : "条" }}<template v-if="activePendingTasks.length">，{{ activePendingTasks.length }} 个生成中</template><template v-if="interruptedCount">，{{ interruptedCount }} 个待恢复</template>，已自动转存永不过期）</span>
             </div>
             <div class="libraryActions">
               <button type="button" class="ghostAction" @click="presetsExpanded = !presetsExpanded">
@@ -500,27 +500,44 @@
 
           <div class="worksGrid">
             <article v-for="task in pendingTasks" :key="task.taskId" class="workCard pendingCard">
-              <div class="workStage pendingStage">
-                <div class="pendingPulse">
-                  <icon-loader2 class="spinIcon" :size="26" aria-hidden="true" />
+              <div class="workStage pendingStage" :class="{ interruptedStage: !!taskInterrupted[task.taskId] }">
+                <div v-if="taskInterrupted[task.taskId]" class="pendingPulse interruptedPulse">
+                  <span class="interruptedTitle">任务中断 · 可继续拉回</span>
+                  <p class="interruptedReason" :title="taskInterrupted[task.taskId]">{{ taskInterrupted[task.taskId] }}</p>
+                  <button
+                    type="button"
+                    class="resumeTaskButton"
+                    :disabled="resumingIds.has(task.taskId)"
+                    @click="resumeSingleTask(task.taskId)">
+                    <icon-refresh :size="14" :class="{ spinIcon: resumingIds.has(task.taskId) }" aria-hidden="true" />
+                    <span>{{ resumingIds.has(task.taskId) ? "恢复中…" : "继续拉回成片" }}</span>
+                  </button>
+                </div>
+                <div v-else class="pendingPulse">
+                  <span v-if="taskProgressPercent(task) !== undefined" class="pendingPercent">{{ taskProgressPercent(task) }}%</span>
+                  <icon-loader2 v-else class="spinIcon" :size="26" aria-hidden="true" />
+                  <div v-if="taskProgressPercent(task) !== undefined" class="pendingProgressTrack" role="progressbar" :aria-valuenow="taskProgressPercent(task)" aria-valuemin="0" aria-valuemax="100">
+                    <div class="pendingProgressFill" :style="{ width: `${taskProgressPercent(task)}%` }" />
+                  </div>
+                  <span class="pendingStageLabel">{{ taskStageLabel(task) }}</span>
                   <span class="pendingTimer">{{ formatTaskElapsed(task) }}</span>
                 </div>
                 <span v-if="task.ratio" class="stageRatioBadge">{{ task.ratio }}</span>
               </div>
               <div class="workBody">
                 <div class="workTitleRow">
-                  <span class="workTitleText">正在生成{{ mediaType === "image" ? "图片" : "视频" }}…</span>
+                  <span class="workTitleText">{{ taskInterrupted[task.taskId] ? "已中断（可无损恢复）" : taskStageHeadline(task) }}</span>
                 </div>
                 <p class="workPrompt" :title="task.prompt">{{ task.prompt }}</p>
                 <div class="workFoot">
                   <span class="workModelChip" :title="task.modelLabel">{{ task.modelLabel }}</span>
                   <div class="workActions">
-                    <span class="workPendingTip">生成中</span>
+                    <span class="workPendingTip">{{ taskInterrupted[task.taskId] ? "可恢复" : taskProgressPercent(task) !== undefined ? `${taskProgressPercent(task)}%` : taskStageLabel(task) }}</span>
                     <button
                       type="button"
                       class="iconActionButton danger"
-                      title="停止该任务"
-                      aria-label="停止该任务"
+                      :title="taskInterrupted[task.taskId] ? '移除该中断记录' : '停止该任务'"
+                      :aria-label="taskInterrupted[task.taskId] ? '移除该中断记录' : '停止该任务'"
                       :disabled="cancellingIds.has(task.taskId)"
                       @click="cancelSingleTask(task.taskId)">
                       <icon-player-stop-filled :size="13" />
@@ -598,7 +615,7 @@
                       class="iconActionButton"
                       title="下载原文件"
                       aria-label="下载原文件"
-                      @click="downloadItem(item)">
+                      @click="downloadItem(item, index)">
                       <icon-download :size="15" />
                     </button>
                     <button
@@ -813,10 +830,15 @@ const historyLoading = ref(false);
 const presetsExpanded = ref(false);
 const submitting = ref(false);
 const cancellingIds = ref(new Set<string>());
+const resumingIds = ref(new Set<string>());
 const cancellingAll = ref(false);
 const nowTick = ref(Date.now());
 const taskStartedAt = ref<Record<string, number>>({});
-const generating = computed(() => submitting.value || pendingTasks.value.length > 0);
+const taskProgress = ref<Record<string, { progress?: number; stage?: string }>>({});
+const taskInterrupted = ref<Record<string, string>>({});
+const activePendingTasks = computed(() => pendingTasks.value.filter(task => !taskInterrupted.value[task.taskId]));
+const interruptedCount = computed(() => pendingTasks.value.length - activePendingTasks.value.length);
+const generating = computed(() => submitting.value || activePendingTasks.value.length > 0);
 const priceQuote = ref<QuickPriceQuote | null>(null);
 const previewImageUrl = ref("");
 const previewVideoVisible = ref(false);
@@ -924,9 +946,23 @@ function formatTaskElapsed(task: QuickPendingTask) {
   return formatDurationClock((nowTick.value - startedAt) / 1000);
 }
 
+function taskProgressPercent(task: QuickPendingTask): number | undefined {
+  return taskProgress.value[task.taskId]?.progress;
+}
+
+function taskStageLabel(task: QuickPendingTask): string {
+  return taskProgress.value[task.taskId]?.stage || (props.mediaType === "image" ? "模型绘图中" : "生成中");
+}
+
+function taskStageHeadline(task: QuickPendingTask): string {
+  const stage = taskStageLabel(task);
+  const percent = taskProgressPercent(task);
+  return percent !== undefined ? `${stage} · ${percent}%` : `${stage}…`;
+}
+
 const formattedElapsed = computed(() => {
-  if (!pendingTasks.value.length) return "00:00";
-  const earliest = Math.min(...pendingTasks.value.map(task => taskStartedAt.value[task.taskId] ?? task.createdAt));
+  if (!activePendingTasks.value.length) return "00:00";
+  const earliest = Math.min(...activePendingTasks.value.map(task => taskStartedAt.value[task.taskId] ?? task.createdAt));
   return formatDurationClock((nowTick.value - earliest) / 1000);
 });
 
@@ -1349,7 +1385,7 @@ function clearPollTimer() {
 
 function schedulePoll(delay = 2000) {
   clearPollTimer();
-  if (unmounted || !pendingTasks.value.length) return;
+  if (unmounted || !activePendingTasks.value.length) return;
   pollTimer = setTimeout(() => {
     pollTimer = undefined;
     void pollPendingTasks(false);
@@ -1359,7 +1395,7 @@ function schedulePoll(delay = 2000) {
 async function pollPendingTasks(resume = false) {
   if (unmounted || polling) return;
   const dir = studioDirectory.value;
-  const snapshot = [...pendingTasks.value];
+  const snapshot = resume ? [...pendingTasks.value] : [...activePendingTasks.value];
   if (!dir || !snapshot.length) {
     stopTicker();
     return;
@@ -1383,12 +1419,28 @@ async function pollPendingTasks(resume = false) {
     const errorMessages: string[] = [];
     const existingPaths = new Set(history.value.map(item => item.path));
     const nextStartedAt = { ...taskStartedAt.value };
+    const nextProgress = { ...taskProgress.value };
+    const nextInterrupted = { ...taskInterrupted.value };
 
     for (const task of snapshot) {
       const status = byId.get(task.taskId);
       if (!status) continue;
       if (typeof status.elapsed === "number") {
         nextStartedAt[task.taskId] = Math.min(nextStartedAt[task.taskId] ?? Infinity, Date.now() - status.elapsed);
+      }
+      if (status.state === "running") {
+        delete nextInterrupted[task.taskId];
+        nextProgress[task.taskId] = {
+          ...(status.progress !== undefined ? { progress: status.progress } : {}),
+          ...(status.stage ? { stage: status.stage } : {}),
+        };
+      }
+      if (status.state === "interrupted" && status.resumable !== false) {
+        delete nextProgress[task.taskId];
+        const reason = status.result?.message || "上次生成或下载已中断，可点击继续拉回";
+        if (!taskInterrupted.value[task.taskId]) errorMessages.push(reason);
+        nextInterrupted[task.taskId] = reason;
+        continue;
       }
       if (status.result) {
         if (status.result.code === 200 && status.result.data?.length) {
@@ -1426,6 +1478,8 @@ async function pollPendingTasks(resume = false) {
     }
 
     taskStartedAt.value = nextStartedAt;
+    taskProgress.value = nextProgress;
+    taskInterrupted.value = nextInterrupted;
 
     if (completedEntries.length) {
       history.value = [...completedEntries, ...history.value];
@@ -1436,10 +1490,16 @@ async function pollPendingTasks(resume = false) {
     if (settledIds.size) {
       pendingTasks.value = pendingTasks.value.filter(task => !settledIds.has(task.taskId));
       const cleanedStartedAt: Record<string, number> = {};
+      const cleanedProgress: Record<string, { progress?: number; stage?: string }> = {};
+      const cleanedInterrupted: Record<string, string> = {};
       for (const task of pendingTasks.value) {
         if (taskStartedAt.value[task.taskId] !== undefined) cleanedStartedAt[task.taskId] = taskStartedAt.value[task.taskId]!;
+        if (taskProgress.value[task.taskId] !== undefined) cleanedProgress[task.taskId] = taskProgress.value[task.taskId]!;
+        if (taskInterrupted.value[task.taskId] !== undefined) cleanedInterrupted[task.taskId] = taskInterrupted.value[task.taskId]!;
       }
       taskStartedAt.value = cleanedStartedAt;
+      taskProgress.value = cleanedProgress;
+      taskInterrupted.value = cleanedInterrupted;
       await saveQuickPendingTasks(dir, props.mediaType, pendingTasks.value).catch(() => {});
     }
 
@@ -1456,12 +1516,33 @@ async function pollPendingTasks(resume = false) {
   } finally {
     if (pollController === controller) pollController = undefined;
     polling = false;
-    if (!unmounted && pendingTasks.value.length) {
+    if (!unmounted && activePendingTasks.value.length) {
       ensureTicker();
       schedulePoll(retryDelay);
-    } else if (!pendingTasks.value.length) {
+    } else if (!activePendingTasks.value.length) {
       stopTicker();
     }
+  }
+}
+
+async function resumeSingleTask(taskId: string) {
+  const dir = studioDirectory.value;
+  if (!dir || resumingIds.value.has(taskId)) return;
+  resumingIds.value = new Set([...resumingIds.value, taskId]);
+  try {
+    const nextInterrupted = { ...taskInterrupted.value };
+    delete nextInterrupted[taskId];
+    taskInterrupted.value = nextInterrupted;
+    await queryQuickMediaTaskStatus(dir, [taskId], true);
+    if (unmounted) return;
+    ensureTicker();
+    void pollPendingTasks(false);
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "恢复任务失败");
+  } finally {
+    const next = new Set(resumingIds.value);
+    next.delete(taskId);
+    resumingIds.value = next;
   }
 }
 
@@ -1472,8 +1553,11 @@ async function cancelSingleTask(taskId: string) {
   try {
     await cancelQuickMediaTasks(dir, [taskId]);
     pendingTasks.value = pendingTasks.value.filter(task => task.taskId !== taskId);
+    const nextInterrupted = { ...taskInterrupted.value };
+    delete nextInterrupted[taskId];
+    taskInterrupted.value = nextInterrupted;
     await saveQuickPendingTasks(dir, props.mediaType, pendingTasks.value).catch(() => {});
-    if (!pendingTasks.value.length) {
+    if (!activePendingTasks.value.length) {
       clearPollTimer();
       stopTicker();
     }
@@ -1488,7 +1572,7 @@ async function cancelSingleTask(taskId: string) {
 
 async function cancelGeneration() {
   const dir = studioDirectory.value;
-  const ids = pendingTasks.value.map(task => task.taskId);
+  const ids = activePendingTasks.value.map(task => task.taskId);
   if (!dir || !ids.length || cancellingAll.value) return;
   cancellingAll.value = true;
   cancellingIds.value = new Set([...cancellingIds.value, ...ids]);
@@ -1497,7 +1581,7 @@ async function cancelGeneration() {
     const idSet = new Set(ids);
     pendingTasks.value = pendingTasks.value.filter(task => !idSet.has(task.taskId));
     await saveQuickPendingTasks(dir, props.mediaType, pendingTasks.value).catch(() => {});
-    if (!pendingTasks.value.length) {
+    if (!activePendingTasks.value.length) {
       clearPollTimer();
       stopTicker();
     }
@@ -1628,11 +1712,21 @@ function reuseItem(item: QuickHistoryItem) {
   ElMessage.success("已回填提示词与参数");
 }
 
-function downloadItem(item: QuickHistoryItem) {
+function downloadItem(item: QuickHistoryItem, index: number) {
+  const rawName = item.path.split("/").at(-1) || "";
+  const dot = rawName.lastIndexOf(".");
+  const ext = dot > 0 ? rawName.slice(dot) : props.mediaType === "video" ? ".mp4" : ".png";
+  const preferred = item.title?.trim() || displayTitle(item, index);
+  const sanitized = preferred.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^\.+|\.+$/g, "").trim();
+  const fileName = sanitized
+    ? (ext && sanitized.toLowerCase().endsWith(ext.toLowerCase()) ? sanitized : `${sanitized}${ext}`)
+    : (rawName || `${props.mediaType}-${item.id}${ext}`);
   const link = document.createElement("a");
   link.href = originalSrc(item.path);
-  link.download = item.path.split("/").at(-1) || `${props.mediaType}-${item.id}`;
+  link.download = fileName;
+  document.body.append(link);
   link.click();
+  link.remove();
 }
 
 async function deleteItem(item: QuickHistoryItem) {
@@ -2449,16 +2543,97 @@ onBeforeUnmount(() => {
             cursor: default;
             background: radial-gradient(circle at center, var(--studioAccentSoft) 0%, #090a0e 75%);
 
+            &.interruptedStage {
+              background: radial-gradient(circle at center, rgba(245, 158, 11, 0.18) 0%, #090a0e 78%);
+            }
+
             .pendingPulse {
               display: flex;
               flex-direction: column;
               align-items: center;
-              gap: 8px;
+              gap: 6px;
+              width: 72%;
               color: #ffffff;
 
-              .pendingTimer {
-                font-size: 15px;
+              &.interruptedPulse {
+                width: 84%;
+                gap: 8px;
+                text-align: center;
+              }
+
+              .interruptedTitle {
+                font-size: 13px;
                 font-weight: 600;
+                color: #fbbf24;
+              }
+
+              .interruptedReason {
+                margin: 0;
+                font-size: 12px;
+                line-height: 1.45;
+                color: rgba(255, 255, 255, 0.8);
+                display: -webkit-box;
+                -webkit-line-clamp: 3;
+                -webkit-box-orient: vertical;
+                overflow: hidden;
+              }
+
+              .resumeTaskButton {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                padding: 5px 12px;
+                border: 0;
+                border-radius: 999px;
+                background: var(--studioButtonBg);
+                color: #ffffff;
+                font-size: 12px;
+                font-weight: 500;
+                cursor: pointer;
+                transition: opacity 0.16s ease, transform 0.16s ease;
+
+                &:hover:not(:disabled) {
+                  opacity: 0.92;
+                  transform: translateY(-1px);
+                }
+
+                &:disabled {
+                  opacity: 0.6;
+                  cursor: not-allowed;
+                }
+              }
+
+              .pendingPercent {
+                font-size: 22px;
+                font-weight: 700;
+                line-height: 1.1;
+                font-variant-numeric: tabular-nums;
+              }
+
+              .pendingProgressTrack {
+                width: 100%;
+                height: 5px;
+                border-radius: 999px;
+                overflow: hidden;
+                background: rgba(255, 255, 255, 0.16);
+
+                .pendingProgressFill {
+                  height: 100%;
+                  border-radius: inherit;
+                  background: var(--studioButtonBg);
+                  transition: width 0.35s ease;
+                }
+              }
+
+              .pendingStageLabel {
+                font-size: 12px;
+                color: rgba(255, 255, 255, 0.78);
+              }
+
+              .pendingTimer {
+                font-size: 13px;
+                font-weight: 600;
+                color: rgba(255, 255, 255, 0.92);
                 font-variant-numeric: tabular-nums;
               }
             }

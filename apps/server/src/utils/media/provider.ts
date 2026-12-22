@@ -5,7 +5,7 @@ import { lstat, mkdir, readFile, readdir, unlink, writeAtomicSync } from "@toonf
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createContext, SourceTextModule } from "node:vm";
-import type { AudioConvertOptions, Provider, ProviderTaskData, ProviderTools } from "@toonflow/providers";
+import type { AudioConvertOptions, Provider, ProviderProgress, ProviderTaskData, ProviderTools } from "@toonflow/providers";
 import { parse, parseExpression } from "@babel/parser";
 import { z } from "zod";
 import { getRuntimePlatform } from "@/lib/platform";
@@ -130,8 +130,8 @@ function parseTaskData(value: unknown, config: Record<string, unknown>): Provide
     if (typeof item === "number" && Number.isFinite(item)) return item;
     if (typeof item === "string") {
       if (/^data:(?:image|audio|video)\/[a-z0-9.+-]+;base64,/i.test(item)) {
-        // ACT: 多阶段任务的参考媒体由宿主外置到私有文件，元数据仍限制 1 MB；沿用单文件 100 MB 上限。
-        if (item.length > Math.ceil(100 * 1024 * 1024 / 3) * 4 + 256) invalid("任务恢复素材不能超过 100 MB");
+        // ACT: 多阶段任务的参考媒体由宿主外置到私有文件，元数据仍限制 1 MB；沿用单文件 500 MB 上限。
+        if (item.length > Math.ceil(500 * 1024 * 1024 / 3) * 4 + 256) invalid("任务恢复素材不能超过 500 MB");
         size += 64;
         return item;
       }
@@ -674,8 +674,20 @@ export async function deleteMediaProvider(fileName: string, revision: string) {
   } finally { release(); }
 }
 
+function normalizeProviderProgress(info: unknown): ProviderProgress | undefined {
+  if (!info || typeof info !== "object") return undefined;
+  const raw = info as { progress?: unknown; stage?: unknown };
+  let progress: number | undefined;
+  if (typeof raw.progress === "number" && Number.isFinite(raw.progress)) {
+    progress = Math.max(0, Math.min(100, Math.round(raw.progress)));
+  }
+  const stage = typeof raw.stage === "string" ? raw.stage.trim().slice(0, 64) || undefined : undefined;
+  if (progress === undefined && !stage) return undefined;
+  return { ...(progress !== undefined ? { progress } : {}), ...(stage ? { stage } : {}) };
+}
+
 export async function loadMediaProviderSource(source: string, config: Record<string, unknown> = {}, signal?: AbortSignal, fetchRequest = fetch, cwd?: string,
-  saveTaskData?: (data: ProviderTaskData) => Promise<void>, platformAccount = false, log?: TaskLog) {
+  saveTaskData?: (data: ProviderTaskData) => Promise<void>, platformAccount = false, log?: TaskLog, reportProgress?: (info: ProviderProgress) => void) {
   signal?.throwIfAborted();
   const { id, value, terminal } = parseProvider(source);
   if (platformAccount && id !== "toonflow") invalid("账号媒体供应商 ID 必须为 toonflow", 403);
@@ -723,6 +735,11 @@ export async function loadMediaProviderSource(source: string, config: Record<str
     signal,
     saveTaskData: typeof definition.resumeTask === "function" && saveTaskData
       ? async (data: ProviderTaskData) => { await saveTaskData(parseTaskData(data, providerConfig)); } : undefined,
+    reportProgress: reportProgress
+      ? (info: ProviderProgress) => {
+        const normalized = normalizeProviderProgress(info);
+        if (normalized) reportProgress(normalized);
+      } : undefined,
     tool: {
       fetch: signal ? Object.assign((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
         signal.throwIfAborted();

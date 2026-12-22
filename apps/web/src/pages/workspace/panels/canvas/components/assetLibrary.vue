@@ -379,7 +379,7 @@ async function uploadFiles(event: Event) {
   try {
     for (const file of files) {
       try {
-        if (file.size > 100 * 1024 * 1024) throw new Error("素材文件不能超过 100 MB");
+        if (file.size > 500 * 1024 * 1024) throw new Error("素材文件不能超过 500 MB");
         const path = directory === "." ? file.name : `${directory}/${file.name}`;
         await axios.put("/api/assets/save", file, { params: { path }, headers: { "Content-Type": "application/octet-stream" } });
         uploaded++;

@@ -681,7 +681,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return clips.every(clip => typeof clip?.source === "string") ? applyRetake(tasks[0]!.directory, results, clips as RetakeRecovery[], signal) : Promise.resolve(results[0] ?? []);
   },
 });
-const { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress } = generationState;
+const { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, stageText } = generationState;
 // 生成遮罩显示“生成中(14s)”，秒数从提交算起；其他成员的任务没有进度，只显示“生成中”。
 const now = ref(Date.now());
 watch(() => !!progress.value, (active, _previous, onCleanup) => {
@@ -690,7 +690,10 @@ watch(() => !!progress.value, (active, _previous, onCleanup) => {
   const timer = setInterval(() => { now.value = Date.now(); }, 1000);
   onCleanup(() => clearInterval(timer));
 }, { immediate: true });
-const generationText = computed(() => progress.value ? `生成中(${formatElapsed(now.value - progress.value.startedAt)})` : "生成中");
+const generationText = computed(() => {
+  const label = stageText.value || "生成中";
+  return progress.value ? `${label}(${formatElapsed(now.value - progress.value.startedAt)})` : label;
+});
 // 重拍从点击开始到拼接完成都遮罩节点并说明当前阶段；遮罩时底部面板隐藏，改由标题栏停止。
 const retakeStage = ref("");
 watch(generating, value => { if (!value) retakeStage.value = ""; });
@@ -869,7 +872,7 @@ async function setVideoFile(file: File, canCommit?: () => boolean): Promise<stri
   if (actions.value?.processing || generating.value || deleting.value || uploading.value || disposed) return;
   const mimeType = getMediaMimeType(file);
   if (!mimeType.startsWith("video/")) return void showNodeError("请选择视频文件", "视频替换失败");
-  if (!file.size || file.size > 100 * 1024 * 1024) return void showNodeError("视频不能为空且不能超过 100 MB", "视频替换失败");
+  if (!file.size || file.size > 500 * 1024 * 1024) return void showNodeError("视频不能为空且不能超过 500 MB", "视频替换失败");
   uploading.value = true;
   try {
     const workspace = files.getWorkspaceFiles();

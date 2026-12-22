@@ -2,7 +2,7 @@
   <nodeSkeleton
     v-bind="nodeProps"
     :titleDetail="resolution"
-    :processing="running || uploading"
+    :processing="running ? (stageText || true) : uploading"
     v-model:bottomVisible="node.selected"
     :topVisible="node.selected"
     topWidth="max-content"
@@ -289,7 +289,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return generateInpaint(recovery.input, recovery.inpaint, signal, (results[0] ?? []).filter(result => result.mediaType === "image"));
   },
 });
-const { generating, running, costBlocked, pendingRecovery, cancelling } = generationState;
+const { generating, running, costBlocked, pendingRecovery, cancelling, stageText } = generationState;
 watch(generating, value => {
   if (!value && (modelsRefreshPending || !models.value.length)) void refreshProviderModels();
 });

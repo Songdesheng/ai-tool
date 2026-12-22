@@ -153,7 +153,7 @@ nodeTools.register({
     try {
       const content = await files.getWorkspaceFiles().read(path);
       signal?.throwIfAborted();
-      if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("视频不能为空且不能超过 100 MB");
+      if (!content.byteLength || content.byteLength > 500 * 1024 * 1024) throw new Error("视频不能为空且不能超过 500 MB");
       outputs.value.video = { dataType: "VIDEO", value: { url: path, mimeType } };
       return outputs.value.video;
     } finally {
@@ -179,7 +179,7 @@ async function setVideoFile(file: File, canCommit?: () => boolean): Promise<stri
   if (uploading.value || exporting.value || actions.value?.processing) return;
   const mimeType = getMediaMimeType(file);
   if (!mimeType.startsWith("video/")) return void ElMessage.error("请选择视频文件");
-  if (!file.size || file.size > 100 * 1024 * 1024) return void ElMessage.error("视频不能为空且不能超过 100 MB");
+  if (!file.size || file.size > 500 * 1024 * 1024) return void ElMessage.error("视频不能为空且不能超过 500 MB");
   uploading.value = true;
   try {
     const url = await files.uploadFile(file);

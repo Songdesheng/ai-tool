@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { lstat, mkdir, readFile, readdir, realpath, rm, writeAtomic } from "@toonflow/file";
-import type { ProviderTaskData } from "@toonflow/providers";
+import type { ProviderProgress, ProviderTaskData } from "@toonflow/providers";
 import type { GeneratedMedia, MediaGenerationRequest } from "@toonflow/tools-scaffold/runtime";
 import type { Identity } from "@/utils/multiTenant/context";
 import { platformModels } from "@/utils/ai/platformModels";
@@ -20,7 +20,7 @@ import { readPriceReference } from "@/utils/media/priceReference";
 import { openTaskLog, type TaskLog } from "@/utils/media/taskLog";
 
 const maxRecordSize = 16 * 1024 * 1024;
-const maxBlobSize = 140 * 1024 * 1024;
+const maxBlobSize = 700 * 1024 * 1024;
 const mediaTypeSchema = z.enum(["image", "video", "audio"]);
 const relativePathSchema = z.string().min(1).max(4096).refine(value => !/^[\\/]|[:\u0000-\u001f]/.test(value)
   && value.split(/[\\/]/).every(part => part && part !== "." && part !== ".."));
@@ -92,6 +92,8 @@ type MediaTask = {
   persistenceError?: unknown;
   completion?: Promise<void>;
   chargeFinalized?: boolean;
+  /** 仅驻留内存的实时生成进度，不落盘，避免高频写文件。 */
+  progress?: ProviderProgress;
   /** 执行中任务的生成日志，只有本实例执行时存在。 */
   log?: TaskLog;
 };
@@ -329,8 +331,20 @@ function publicData(task: MediaTask) {
 async function snapshot(task: MediaTask, owner?: Identity | null) {
   const { taskId, state, nodeId, canvasPath, result, createdAt } = task.record;
   // 进行中的任务带上已用时长，按服务端时钟算好，不受浏览器时钟影响；节点据此显示“生成中(14s)”。
-  return { taskId, state, resumable: await resumable(task), nodeId, canvasPath, ...(state === "running" ? { elapsed: Math.max(0, Date.now() - createdAt) } : {}),
-    ...(owner?.role === "user" ? {} : { providerData: publicData(task) }), ...(result ? { result } : {}) };
+  return {
+    taskId,
+    state,
+    resumable: await resumable(task),
+    nodeId,
+    canvasPath,
+    ...(state === "running" ? {
+      elapsed: Math.max(0, Date.now() - createdAt),
+      ...(task.progress?.progress !== undefined ? { progress: task.progress.progress } : {}),
+      ...(task.progress?.stage ? { stage: task.progress.stage } : {}),
+    } : {}),
+    ...(owner?.role === "user" ? {} : { providerData: publicData(task) }),
+    ...(result ? { result } : {}),
+  };
 }
 
 async function finalizeCharge(task: MediaTask, outcome: PlatformOutcome) {
@@ -359,7 +373,7 @@ async function settleCharge(task: MediaTask, files: GeneratedMedia[], signal = t
     for (const [index, file] of files.entries()) {
       signal?.throwIfAborted();
       const original = record.checkpoint.files?.find(item => item.path === file.path && item.mimeType === file.mimeType && item.mediaType === file.mediaType);
-      const bytes = await readPrivateFile(paths[index]!.path, 100 * 1024 * 1024);
+      const bytes = await readPrivateFile(paths[index]!.path, 500 * 1024 * 1024);
       if (!original || createHash("sha256").update(bytes).digest("hex") !== original.hash) invalid("任务结果文件已被修改，不能覆盖", 409);
       if (!record.platformFunded && durationKnown) {
         const { duration } = await readPriceReference(record.cwd, file, "video", signal);
@@ -481,6 +495,13 @@ async function execute(task: MediaTask, resume: boolean, assertProject?: Project
     const files = await generateMedia(record.cwd, record.mediaType!, record.request!, task.controller!.signal, {
       ownerUserId: record.ownerUserId,
       taskId: record.taskId, resume, checkpoint: record.checkpoint, modelRouteCipher: record.modelRouteCipher, log: task.log, beforeSubmit: assertProject,
+      reportProgress(info) {
+        if (record.state !== "running") return;
+        const nextStage = info.stage ?? task.progress?.stage;
+        const stageChanged = info.stage !== undefined && info.stage !== task.progress?.stage;
+        const nextProgress = info.progress !== undefined ? info.progress : stageChanged ? undefined : task.progress?.progress;
+        task.progress = { ...(nextStage ? { stage: nextStage } : {}), ...(nextProgress !== undefined ? { progress: nextProgress } : {}) };
+      },
       save: patch => locked(task.key, async () => {
         if (record.state !== "running") throw new Error("生成已停止");
         // 跨实例取消可能在两次心跳之间到达，首提和换目标前都要先处理。
@@ -526,6 +547,7 @@ async function execute(task: MediaTask, resume: boolean, assertProject?: Project
     await locked(task.key, async () => {
       task.active = false;
       task.controller = undefined;
+      task.progress = undefined;
       task.settledAt = Date.now();
       activeCount--;
       if (task.prepared && task.prepared.source === record.checkpoint.providerData && task.prepared.blobs.length) {

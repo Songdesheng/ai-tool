@@ -10,7 +10,7 @@ export type PreviewKind = "video" | "image" | "audio";
 // 模型处理可能再调用兼容预览，两类任务各有两个名额，避免相互等待。
 const conversions = { running: 0, queue: new Set<() => void>() };
 const models = { running: 0, queue: new Set<() => void>() };
-const previewLimit = 100 * 1024 * 1024;
+const previewLimit = 500 * 1024 * 1024;
 
 export function acquireMediaSlot(signal: AbortSignal, kind: "media" | "model" = "media") {
   signal.throwIfAborted();
@@ -88,7 +88,7 @@ export async function createPreview(content: Buffer, kind: PreviewKind, signal: 
       throw Object.assign(new Error("无法生成兼容预览，文件格式或编码不受支持"), { status: 422 });
     }
     // FFmpeg 达到 -fs 会结束输出且可能超过阈值；不能把这种截断预览当成功返回。
-    if ((await stat(output)).size >= previewLimit) throw Object.assign(new Error("兼容预览超过 100 MB，请使用较短或较小的媒体文件"), { status: 413 });
+    if ((await stat(output)).size >= previewLimit) throw Object.assign(new Error("兼容预览超过 500 MB，请使用较短或较小的媒体文件"), { status: 413 });
     const data = await readFile(output, { signal: active });
     if (!data.length) throw Object.assign(new Error("兼容预览内容为空"), { status: 422 });
     return { data, mimeType: kind === "video" ? "video/mp4" : kind === "image" ? "image/png" : "audio/mpeg" };

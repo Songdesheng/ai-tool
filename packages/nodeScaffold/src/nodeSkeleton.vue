@@ -56,7 +56,7 @@
           <el-button
             :tag="downloadUrl ? 'a' : 'button'"
             :href="downloadUrl || undefined"
-            :download="downloadName"
+            :download="resolvedDownloadName"
             :icon="IconDownload"
             :disabled="!downloadUrl"
             :loading="downloading"
@@ -270,6 +270,15 @@ const props = withDefaults(
   }
 );
 const processingTask = computed(() => typeof props.processing === "object" ? props.processing : undefined);
+const resolvedDownloadName = computed(() => {
+  const fallback = props.downloadName?.trim();
+  if (!fallback) return undefined;
+  const dot = fallback.lastIndexOf(".");
+  const ext = dot > 0 ? fallback.slice(dot) : "";
+  const sanitized = (props.label ?? "").trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^\.+|\.+$/g, "").trim();
+  if (!sanitized) return fallback;
+  return ext && sanitized.toLowerCase().endsWith(ext.toLowerCase()) ? sanitized : `${sanitized}${ext}`;
+});
 const interactive = computed(() => !props.readOnly && !processingTask.value);
 const processingText = computed(() => processingTask.value?.text ?? (typeof props.processing === "string" ? props.processing : undefined));
 const processingElapsed = ref(0);

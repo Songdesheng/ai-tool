@@ -58,6 +58,8 @@ export type QuickMediaTaskStatus = {
   state: "running" | "interrupted" | "succeeded" | "failed" | "cancelled";
   resumable?: boolean;
   elapsed?: number;
+  progress?: number;
+  stage?: string;
   result?: QuickMediaTaskResult;
 };
 

@@ -2,7 +2,7 @@ import { t, translateMessage } from "@/lib/i18n";
 import { mkdir, readFile, realpath, stat, unlink } from "@toonflow/file";
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
-import { aspectRatioPattern, getQuoteTotal, type Provider, type ProviderTaskData } from "@toonflow/providers";
+import { aspectRatioPattern, getQuoteTotal, type Provider, type ProviderProgress, type ProviderTaskData } from "@toonflow/providers";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
 import conf from "@/utils/conf";
 import { compareModelIndex, getAccountProvider, isProviderDisabled, withOfficialBalanceHint } from "@/utils/ai/provider";
@@ -16,7 +16,7 @@ import type { EmptyModelReporter, MediaUpstream, PlatformTarget } from "@/utils/
 import { isEnabled } from "@/utils/multiTenant/mode";
 import type { TaskLog } from "@/utils/media/taskLog";
 
-const maxMediaSize = 100 * 1024 * 1024;
+const maxMediaSize = 500 * 1024 * 1024;
 export type MediaGenerationCheckpoint = {
   // 多租户：调用上游前持久化目标，只有明确失败才能清空。未拿到任务号也可能已经接单。
   target?: string;
@@ -34,6 +34,7 @@ type MediaGenerationTask = {
   checkpoint: MediaGenerationCheckpoint;
   modelRouteCipher?: string;
   save: (patch: Partial<MediaGenerationCheckpoint>) => Promise<void>;
+  reportProgress?: (info: ProviderProgress) => void;
   log?: TaskLog;
   /** 每次请求上游之前调用（任务已登记为执行中）：多租户下再核对一次项目还在、没进回收站，抛错就按未提交结束。 */
   beforeSubmit?: () => Promise<unknown>;
@@ -104,15 +105,15 @@ export async function readReference(cwd: string, reference: MediaReference, medi
   signal?.throwIfAborted();
   const { path } = await resolveWorkspacePath(cwd, reference.path);
   const info = await stat(path);
-  if (!info.isFile() || info.size > maxMediaSize) invalid("参考媒体须为不超过 100 MB 的文件");
+  if (!info.isFile() || info.size > maxMediaSize) invalid("参考媒体须为不超过 500 MB 的文件");
   const bytes = await readFile(path, { signal });
-  if (!bytes.length || bytes.length > maxMediaSize) invalid("参考媒体为空或超过 100 MB");
+  if (!bytes.length || bytes.length > maxMediaSize) invalid("参考媒体为空或超过 500 MB");
   const mimeType = detectMimeType(bytes, reference.mimeType);
   if (!mimeType.startsWith(`${mediaType}/`)) invalid(t`参考媒体类型须为 ${mediaType}`);
   return { type: "base64", data: bytes.toString("base64"), mimeType, name: reference.path };
 }
 
-async function downloadAsset(url: string, signal?: AbortSignal) {
+async function downloadAsset(url: string, signal?: AbortSignal, reportProgress?: (info: ProviderProgress) => void) {
   if (!/^https?:\/\//i.test(url)) invalid("生成结果必须使用 HTTP 或 HTTPS 地址");
   const response = await fetch(url, { signal });
   if (!response.ok) {
@@ -121,46 +122,56 @@ async function downloadAsset(url: string, signal?: AbortSignal) {
       code: [401, 403, 404, 410].includes(response.status) ? "MEDIA_ASSET_URL_EXPIRED" : "MEDIA_ASSET_DOWNLOAD_FAILED",
     });
   }
-  if (Number(response.headers.get("content-length")) > maxMediaSize) {
+  const totalBytes = Number(response.headers.get("content-length") ?? "0");
+  if (totalBytes > maxMediaSize) {
     await response.body?.cancel();
-    invalid("生成文件不能超过 100 MB");
+    invalid("生成文件不能超过 500 MB");
   }
   const reader = response.body?.getReader();
   if (!reader) invalid("生成结果为空");
   const chunks: Uint8Array[] = [];
   let size = 0;
+  let lastPercent = -1;
+  reportProgress?.({ stage: "下载结果", ...(totalBytes > 0 ? { progress: 0 } : {}) });
   try {
     while (true) {
       signal?.throwIfAborted();
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > maxMediaSize) invalid("生成文件不能超过 100 MB");
+      if (size > maxMediaSize) invalid("生成文件不能超过 500 MB");
       chunks.push(value);
+      if (totalBytes > 0 && reportProgress) {
+        const percent = Math.min(100, Math.round((size / totalBytes) * 100));
+        if (percent !== lastPercent) {
+          lastPercent = percent;
+          reportProgress({ stage: "下载结果", progress: percent });
+        }
+      }
     }
   } finally { await reader.cancel(); }
   return { bytes: Buffer.concat(chunks, size), mimeType: response.headers.get("content-type") ?? "" };
 }
 
-async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "audio", signal?: AbortSignal) {
+async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "audio", signal?: AbortSignal, reportProgress?: (info: ProviderProgress) => void) {
   if (!asset || asset.mediaType !== mediaType) invalid("供应商返回的媒体类型不正确");
   let bytes: Uint8Array;
   let mimeType = asset.mimeType ?? "";
   if (asset.type === "url") {
-    const result = await downloadAsset(asset.url, signal);
+    const result = await downloadAsset(asset.url, signal, reportProgress);
     bytes = result.bytes;
     const responseMimeType = result.mimeType.split(";")[0].trim().toLowerCase();
     mimeType = responseMimeType && responseMimeType !== "application/octet-stream" ? result.mimeType : mimeType;
   } else if (asset.type === "base64") {
     const data = /^data:([^;,]+);base64,([\s\S]+)$/.exec(asset.data);
     const content = (data?.[2] ?? asset.data).replace(/\s/g, "");
-    if (content.length > Math.ceil(maxMediaSize / 3) * 4 || !/^[a-zA-Z0-9+/]*={0,2}$/.test(content) || content.length % 4 === 1) invalid("生成结果的 base64 内容无效或超过 100 MB");
+    if (content.length > Math.ceil(maxMediaSize / 3) * 4 || !/^[a-zA-Z0-9+/]*={0,2}$/.test(content) || content.length % 4 === 1) invalid("生成结果的 base64 内容无效或超过 500 MB");
     bytes = Buffer.from(content, "base64");
     mimeType = data?.[1] ?? mimeType;
   } else if (asset.type === "binary" && ArrayBuffer.isView(asset.data) && asset.data.BYTES_PER_ELEMENT === 1) {
     bytes = asset.data;
   } else { return invalid("供应商返回了无效的媒体结果"); }
-  if (!bytes.byteLength || bytes.byteLength > maxMediaSize) invalid("生成文件为空或超过 100 MB");
+  if (!bytes.byteLength || bytes.byteLength > maxMediaSize) invalid("生成文件为空或超过 500 MB");
   mimeType = detectMimeType(bytes, mimeType);
   if (!mimeType.startsWith(`${mediaType}/`) || !mediaExtensions[mimeType]) invalid("生成结果不是支持的图片、视频或音频格式");
   return { bytes, mimeType };
@@ -219,20 +230,20 @@ async function prepareRequest<T>(directory: string | undefined, mediaType: "imag
 
 // 多租户：按某个转发目标的上游加载供应商，并把请求里的模型换成上游的真实模型。
 async function upstreamProvider(upstream: MediaUpstream, request: MediaGenerationRequest, signal?: AbortSignal, directory?: string,
-  saveTaskData?: (data: ProviderTaskData) => Promise<void>, log?: TaskLog) {
-  const provider = await loadMediaProviderSource(upstream.source, upstream.config, signal, undefined, directory, saveTaskData, upstream.cloud, log);
+  saveTaskData?: (data: ProviderTaskData) => Promise<void>, log?: TaskLog, reportProgress?: (info: ProviderProgress) => void) {
+  const provider = await loadMediaProviderSource(upstream.source, upstream.config, signal, undefined, directory, saveTaskData, upstream.cloud, log, reportProgress);
   return { provider, request: { ...request, providerId: provider.id, modelId: upstream.upstreamModelId } };
 }
 
 async function configuredProvider(request: MediaGenerationRequest, mediaType: "image" | "video" | "audio", signal?: AbortSignal, directory?: string,
-  saveTaskData?: (data: ProviderTaskData) => Promise<void>, resume = false, log?: TaskLog) {
+  saveTaskData?: (data: ProviderTaskData) => Promise<void>, resume = false, log?: TaskLog, reportProgress?: (info: ProviderProgress) => void) {
   if (isEnabled()) invalid("多租户媒体生成必须通过持久任务提交");
   const info = await getMediaProvider(request.providerId);
   // ACT: 停用只拦截新请求；已接单任务仍可恢复，避免已扣费的结果丢失。
   if (!resume && isProviderDisabled("media", info.id)) invalid("该供应商已停用，请在「媒体模型」设置中启用");
   if (!resume && !info.models.some(model => model.id === request.modelId && model.type === mediaType)) invalid("所选媒体模型不存在或类型不匹配，请重新选择");
   const configurations = record(conf.get("settings", {}).mediaProviderConfigs);
-  const provider = await loadMediaProviderSource(info.source, record(configurations[info.id]), signal, undefined, directory, saveTaskData, false, log);
+  const provider = await loadMediaProviderSource(info.source, record(configurations[info.id]), signal, undefined, directory, saveTaskData, false, log, reportProgress);
   return { provider, request };
 }
 
@@ -333,10 +344,10 @@ async function executeMedia(
       await task.save({ providerData: data });
       log?.accepted(data);
     } : undefined;
-    if (!execution) return configuredProvider(request, mediaType, signal, directory, saveTaskData, resume, log);
+    if (!execution) return configuredProvider(request, mediaType, signal, directory, saveTaskData, resume, log, task?.reportProgress);
     const current = execution.targets.find(item => getTargetKey(item.target) === target);
     if (!current) invalid("任务记录缺少转发目标，不能继续生成");
-    return upstreamProvider(current.upstream, request, signal, directory, saveTaskData, log);
+    return upstreamProvider(current.upstream, request, signal, directory, saveTaskData, log, task?.reportProgress);
   };
   const resumeAssets = async () => {
     const { provider } = await loadProvider(true);
@@ -364,6 +375,12 @@ async function executeMedia(
       invalid("模型暂时不可用，请联系管理员");
     }
     log?.enter("prepare");
+    const hasRefs = !!(upstreamRequest.images?.length
+      || ("videos" in upstreamRequest && upstreamRequest.videos?.length)
+      || ("audios" in upstreamRequest && upstreamRequest.audios?.length)
+      || ("firstFrame" in upstreamRequest && upstreamRequest.firstFrame)
+      || ("lastFrame" in upstreamRequest && upstreamRequest.lastFrame));
+    if (hasRefs) task?.reportProgress?.({ stage: "准备参考素材" });
     const { type, ...parameters } = await prepareRequest(directory, mediaType, upstreamRequest, readReference, signal);
     signal?.throwIfAborted();
     requireGenerationMode(task);
@@ -380,6 +397,7 @@ async function executeMedia(
     markSubmitted();
     lastSubmitted = true;
     log?.enter("submit");
+    task?.reportProgress?.({ stage: "提交生成任务" });
     return type === "audio" ? await provider.generateAudio!(parameters as AudioRequest)
       : type === "image" ? await provider.generateImage!(parameters as ImageRequest) : await provider.generateVideo!(parameters as VideoRequest);
   };
@@ -441,6 +459,7 @@ async function executeMedia(
     if (!Array.isArray(assets) || !assets.length) invalid("供应商未返回生成结果");
     if (checkpoint?.assetCount !== undefined && checkpoint.assetCount !== assets.length) invalid("恢复任务的结果数量发生变化");
     log?.enter("saving");
+    task?.reportProgress?.({ stage: "保存结果" });
     // ACT: 只持久化下载地址；二进制直接落盘，避免把大媒体复制进任务 JSON。未落盘部分由 resumeTask 重新取回。
     await task?.save({ assetCount: assets.length, assets: resumableAssets(assets, mediaType) });
     let refreshed = false;
@@ -449,7 +468,7 @@ async function executeMedia(
       const existing = saved.get(index);
       if (existing) { result.push(existing); continue; }
       let content: Awaited<ReturnType<typeof assetBytes>>;
-      try { content = await assetBytes(assets[index]!, mediaType, signal); }
+      try { content = await assetBytes(assets[index]!, mediaType, signal, task?.reportProgress); }
       catch (cause) {
         if (refreshed || !checkpoint?.providerData || (cause as { code?: string } | null)?.code !== "MEDIA_ASSET_URL_EXPIRED") throw cause;
         // 下载地址过期时只重新查询原任务一次，不重提生成，也不无限重试同一失效地址。
@@ -457,7 +476,7 @@ async function executeMedia(
         refreshed = true;
         if (!Array.isArray(assets) || assets.length !== checkpoint.assetCount) invalid("恢复任务的结果数量发生变化");
         await task!.save({ assets: resumableAssets(assets, mediaType) });
-        content = await assetBytes(assets[index]!, mediaType, signal);
+        content = await assetBytes(assets[index]!, mediaType, signal, task?.reportProgress);
       }
       const { bytes, mimeType } = content;
       signal?.throwIfAborted();
