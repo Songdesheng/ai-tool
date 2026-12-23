@@ -48,6 +48,7 @@
               <icon-photo v-else :size="16" aria-hidden="true" />
             </span>
             <span class="materialName">{{ item.name }}</span>
+            <span v-if="item.badge" class="materialBadge" :class="{ character: item.isCharacter }">{{ item.badge }}</span>
           </button>
         </div>
         <div v-else class="emptyMaterials">画布中暂无可引用的素材</div>
@@ -123,7 +124,15 @@ const quickStudioLabel = computed(() => {
 });
 
 const availableMaterials = computed(() =>
-  props.materials.filter(item => !item.disabled && props.acceptTypes.includes(item.dataType as "IMAGE" | "VIDEO" | "AUDIO")),
+  props.materials
+    .filter(item => {
+      if (item.disabled) return false;
+      if (item.bundleHandles?.length) {
+        return item.bundleHandles.some(handle => props.acceptTypes.includes(handle.dataType as "IMAGE" | "VIDEO" | "AUDIO"));
+      }
+      return props.acceptTypes.includes(item.dataType as "IMAGE" | "VIDEO" | "AUDIO");
+    })
+    .sort((left, right) => Number(!!right.isCharacter) - Number(!!left.isCharacter)),
 );
 
 function clearFallbackUrls() {
@@ -334,6 +343,23 @@ async function chooseFromQuickStudio() {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .materialBadge {
+        flex-shrink: 0;
+        padding: 2px 6px;
+        border-radius: 999px;
+        background: var(--el-fill-color-light);
+        color: var(--el-text-color-secondary);
+        font-size: 11px;
+        line-height: 1.3;
+        white-space: nowrap;
+
+        &.character {
+          background: var(--el-color-primary-light-9);
+          color: var(--el-color-primary);
+          font-weight: 500;
+        }
       }
     }
   }

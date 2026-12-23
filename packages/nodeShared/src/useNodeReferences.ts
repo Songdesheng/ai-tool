@@ -15,6 +15,11 @@ export type MaterialMention = {
   sourceHandle: string;
   disabled: boolean;
   media?: NodeMediaValue;
+  /** 角色卡等复合节点：选中时一并连入的所有有效输出端口。 */
+  bundleHandles?: Array<{ sourceHandle: string; dataType: "IMAGE" | "VIDEO" | "AUDIO" | "STRING" }>;
+  /** 用于列表展示的辅助标签（如「角色卡 · 画像+音色」）。 */
+  badge?: string;
+  isCharacter?: boolean;
 };
 
 const audioIconElement = document.createElement("div");
@@ -56,21 +61,27 @@ export function useNodeReferences(handleId = "in") {
       : []
   ));
   const materialMentions = computed<MaterialMention[]>(() => {
-    const connected = new Set(flow.getEdges.value.filter(edge => edge.target === id && edge.targetHandle === handleId).map(edge => edge.source));
+    const connectedKeys = new Set(
+      flow.getEdges.value
+        .filter(edge => edge.target === id && edge.targetHandle === handleId && edge.sourceHandle)
+        .map(edge => referenceKey({ source: edge.source, sourceHandle: edge.sourceHandle! })),
+    );
     const targetHandle = node.data.handles?.find(handle => handle.type === "target" && handle.id === handleId);
     return flow.getNodes.value.flatMap(sourceNode => {
-      if (sourceNode.id === id || connected.has(sourceNode.id)) return [];
+      if (sourceNode.id === id) return [];
       const data = sourceNode.data as NodeData;
-      return (data.handles ?? []).flatMap<MaterialMention>(handle => {
+      const entries = (data.handles ?? []).flatMap<MaterialMention>(handle => {
         if (handle.type !== "source") return [];
+        const connection = { source: sourceNode.id, sourceHandle: handle.id, target: id, targetHandle: handleId };
+        const key = referenceKey(connection);
+        if (connectedKeys.has(key)) return [];
         const output = data.outputs?.[handle.id];
         const valid = isNodeOutput(output) && isTypeCompatible(output.dataType, handle.dataType);
         const dataType = valid ? output.dataType : (Array.isArray(handle.dataType) ? handle.dataType : handle.dataType.split(","))
           .map(type => type.trim()).find(type => ["IMAGE", "VIDEO", "AUDIO", "STRING"].includes(type));
         if (dataType !== "IMAGE" && dataType !== "VIDEO" && dataType !== "AUDIO" && dataType !== "STRING") return [];
-        const connection = { source: sourceNode.id, sourceHandle: handle.id, target: id, targetHandle: handleId };
         return [{
-          id: referenceKey(connection),
+          id: key,
           name: data.label?.trim() || sourceNode.id,
           dataType,
           source: sourceNode.id,
@@ -82,6 +93,30 @@ export function useNodeReferences(handleId = "in") {
           media: valid && (output.dataType === "IMAGE" || output.dataType === "VIDEO" || output.dataType === "AUDIO") ? output.value : undefined,
         }];
       });
+
+      if (sourceNode.type === "remote-characterNode") {
+        const usable = entries.filter(item => !item.disabled);
+        if (!usable.length) return entries;
+        const imageItem = usable.find(item => item.dataType === "IMAGE");
+        const audioItem = usable.find(item => item.dataType === "AUDIO");
+        const primary = imageItem ?? audioItem ?? usable[0]!;
+        const bundleHandles = usable.map(item => ({ sourceHandle: item.sourceHandle, dataType: item.dataType }));
+        const badge = imageItem && audioItem
+          ? "角色卡 · 画像+音色"
+          : imageItem
+            ? "角色卡 · 仅画像"
+            : audioItem
+              ? "角色卡 · 仅音色"
+              : "角色卡";
+        return [{
+          ...primary,
+          bundleHandles,
+          badge,
+          isCharacter: true,
+        }];
+      }
+
+      return entries;
     });
   });
 
@@ -89,7 +124,22 @@ export function useNodeReferences(handleId = "in") {
     if (disposed || findNode(id) !== node) return;
     const current = materialMentions.value.find(item => item.id === referenceId);
     if (!current || current.disabled) return;
-    flow.addEdges({ id: crypto.randomUUID(), source: current.source, sourceHandle: current.sourceHandle, target: id, targetHandle: handleId });
+    const sourceNode = findNode(current.source);
+    const handlesToConnect = current.bundleHandles?.length
+      ? current.bundleHandles.map(item => item.sourceHandle)
+      : [current.sourceHandle];
+
+    for (const sourceHandle of handlesToConnect) {
+      const connection = { source: current.source, sourceHandle, target: id, targetHandle: handleId };
+      const alreadyConnected = flow.getEdges.value.some(
+        edge => edge.source === current.source && edge.sourceHandle === sourceHandle && edge.target === id && edge.targetHandle === handleId,
+      );
+      if (alreadyConnected) continue;
+      if (sourceNode && !validateConnection(connection, { sourceNode, targetNode: node, nodes: flow.getNodes.value, edges: flow.getEdges.value })) {
+        continue;
+      }
+      flow.addEdges({ id: crypto.randomUUID(), source: current.source, sourceHandle, target: id, targetHandle: handleId });
+    }
     await nextTick();
     if (!disposed) return referenceMentions.value.find(item => item.id === referenceId);
   }
