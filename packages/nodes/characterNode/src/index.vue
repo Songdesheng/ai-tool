@@ -101,6 +101,26 @@
                 <el-button v-if="files.pickAsset" size="small" :icon="IconFolder" :disabled="uploading" @click="pickAudioFromLibrary">素材库</el-button>
                 <el-button v-if="data.voice" size="small" type="danger" plain :icon="IconTrash" @click="clearVoice">移除</el-button>
               </div>
+              <div class="canvasVoiceSection">
+                <div class="canvasVoiceHeader">
+                  <span>从画布选择</span>
+                  <span class="canvasVoiceCount">{{ canvasAudioOptions.length }}</span>
+                </div>
+                <div v-if="!canvasAudioOptions.length" class="canvasVoiceEmpty">当前画布暂无可选音频节点</div>
+                <div v-else class="canvasVoiceList">
+                  <button
+                    v-for="item in canvasAudioOptions"
+                    :key="item.key"
+                    type="button"
+                    class="canvasVoiceItem"
+                    :disabled="uploading"
+                    :title="item.label"
+                    @click="selectCanvasAudio(item)">
+                    <icon-wave-sine class="itemIcon" :size="14" aria-hidden="true" />
+                    <span class="itemLabel">{{ item.label }}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </el-popover>
 
@@ -269,7 +289,9 @@ import {
   IconUser,
   IconWaveSine,
 } from "@tabler/icons-vue";
+import { useVueFlow } from "@vue-flow/core";
 import {
+  getAssetOutputs,
   getNodeModelIdentity,
   getNodeModelKey,
   nodeSkeleton,
@@ -622,14 +644,53 @@ async function pickAudioFromLibrary() {
   }
 }
 
-async function saveUploadedAudio(file: File) {
+type CanvasAudioOption = {
+  key: string;
+  label: string;
+  path: string;
+  mimeType: string;
+};
+
+const { getNodes } = useVueFlow();
+const canvasAudioOptions = computed<CanvasAudioOption[]>(() => {
+  if (!voicePopoverVisible.value) return [];
+  const list: CanvasAudioOption[] = [];
+  for (const item of getNodes.value) {
+    if (item.hidden || item.id === id) continue;
+    for (const { output } of getAssetOutputs(item.data ?? {})) {
+      if (output.dataType !== "AUDIO" || typeof output.value !== "object" || !output.value.url) continue;
+      const path = output.value.url;
+      list.push({
+        key: `${item.id}:${path}`,
+        label: String(item.data?.label || path.split("/").pop() || "画布音频"),
+        path,
+        mimeType: output.value.mimeType || "audio/wav",
+      });
+    }
+  }
+  return list;
+});
+
+async function selectCanvasAudio(option: CanvasAudioOption) {
+  if (uploading.value) return;
+  try {
+    const buffer = await files.getWorkspaceFiles().read(option.path);
+    const baseName = option.path.split(/[\\/]/).pop() || "voice.wav";
+    const file = new File([buffer], baseName, { type: option.mimeType || "audio/wav" });
+    await saveUploadedAudio(file, option.label);
+  } catch (error) {
+    showNodeError(error, "从画布读取音频失败");
+  }
+}
+
+async function saveUploadedAudio(file: File, displayName?: string) {
   if (uploading.value) return;
   uploading.value = true;
   try {
     const mimeType = getMediaMimeType(file) || file.type || "audio/mpeg";
     const path = await files.uploadFile(file);
     data.value.voice = { url: path, mimeType };
-    data.value.voiceName = file.name;
+    data.value.voiceName = displayName?.trim() || file.name;
     ElMessage.success("角色音色已更新");
   } catch (error) {
     showNodeError(error, "音色上传失败");
@@ -977,6 +1038,81 @@ nodeEvent.on("delete", async () => {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .canvasVoiceSection {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--el-border-color-lighter);
+
+    .canvasVoiceHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--el-text-color-secondary);
+
+      .canvasVoiceCount {
+        font-variant-numeric: tabular-nums;
+      }
+    }
+
+    .canvasVoiceEmpty {
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: var(--el-fill-color-lighter);
+      font-size: 12px;
+      color: var(--el-text-color-placeholder);
+      text-align: center;
+    }
+
+    .canvasVoiceList {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 156px;
+      overflow-y: auto;
+
+      .canvasVoiceItem {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        padding: 6px 8px;
+        border: 1px solid var(--el-border-color-lighter);
+        border-radius: 7px;
+        background: var(--el-fill-color-lighter);
+        color: var(--el-text-color-primary);
+        font-size: 12px;
+        text-align: left;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+
+        &:hover:not(:disabled) {
+          border-color: var(--el-color-primary);
+          background: var(--el-color-primary-light-9);
+          color: var(--el-color-primary);
+        }
+
+        &:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+
+        .itemIcon {
+          flex-shrink: 0;
+        }
+
+        .itemLabel {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
+    }
   }
 }
 

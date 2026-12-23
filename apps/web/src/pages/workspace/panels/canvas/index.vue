@@ -101,6 +101,7 @@
         :pasteNode="pasteClipboardNode"
         :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
         :composeImages="canvasId && project?.directory && availableNodes.some(item => item.type === 'remote-imageNode') ? openImageCollage : undefined"
+        :composeAudios="canvasId && project?.directory && availableNodes.some(item => item.type === 'remote-audioNode') ? openAudioMerge : undefined"
         :saveSelection="publicWeb ? undefined : saveSelectionToAssets"
         :canUndo="canUndo"
         :canRedo="canRedo"
@@ -147,6 +148,10 @@
       v-model="imageCollageVisible"
       :canvasImages="collageCanvasImages"
       :createNode="createCollageNode" />
+    <audioMergeDialog
+      v-model="audioMergeVisible"
+      :canvasAudios="mergeCanvasAudios"
+      :createNode="createMergedAudioNode" />
     <teleport to="body">
       <el-button
         v-if="edgeDisconnect && findEdge(edgeDisconnect.id)"
@@ -217,6 +222,8 @@ import assetLibrary from "./components/assetLibrary.vue";
 import quickStudioPicker from "@/pages/home/pages/quickStudio/quickStudioPicker.vue";
 import imageCollageDialog from "./components/imageCollageDialog.vue";
 import type { CollageSourceItem } from "./imageCollage";
+import audioMergeDialog from "./components/audioMergeDialog.vue";
+import { formatAudioDuration, type AudioMergeSourceItem } from "./audioMerge";
 import { uploadNodeFile } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { QuickHistoryItem, QuickMediaType } from "@/pages/home/pages/quickStudio/quickStudioStore";
 import groupNode from "./components/groupNode.vue";
@@ -1013,9 +1020,12 @@ function selectFiles(position: { x: number; y: number }) {
 
 const imageCollageVisible = ref(false);
 let imageCollagePosition: XYPosition = { x: 0, y: 0 };
+const audioMergeVisible = ref(false);
+let audioMergePosition: XYPosition = { x: 0, y: 0 };
 
 watch(() => [project.value?.directory, canvasId.value], () => {
   imageCollageVisible.value = false;
+  audioMergeVisible.value = false;
 });
 
 const collageCanvasImages = computed<CollageSourceItem[]>(() => {
@@ -1077,6 +1087,75 @@ async function createCollageNode(payload: { blob: Blob; label: string; width: nu
       if (created) flow.addSelectedNodes([created]);
     });
     ElMessage.success(`已合成并生成图片节点（${payload.width} × ${payload.height} px）`);
+  } catch (error) {
+    if (uploadedPath) await files.remove(uploadedPath).catch(() => {});
+    throw error;
+  }
+}
+
+const mergeCanvasAudios = computed<AudioMergeSourceItem[]>(() => {
+  const directory = project.value?.directory;
+  if (!audioMergeVisible.value || !directory) return [];
+  const items: AudioMergeSourceItem[] = [];
+  for (const node of flow.getNodes.value) {
+    if (node.hidden) continue;
+    for (const { output } of getAssetOutputs(node.data ?? {})) {
+      if (output.dataType !== "AUDIO" || typeof output.value !== "object" || !output.value.url) continue;
+      const path = output.value.url;
+      const previewUrl = new URL(
+        `/api/workspaces/files/read?${new URLSearchParams({ directory, path })}`,
+        window.location.origin,
+      ).href;
+      items.push({
+        id: `canvas:${node.id}:${path}`,
+        source: "canvas",
+        name: String(node.data?.label || path.split("/").pop() || "画布音频"),
+        previewUrl,
+        directory,
+        path,
+        mimeType: output.value.mimeType || "audio/wav",
+        nodeId: node.id,
+        selected: !!node.selected,
+      });
+    }
+  }
+  return items;
+});
+
+function openAudioMerge(position: { x: number; y: number }) {
+  if (!props.active || props.settingsVisible || !canvasId.value || !project.value?.directory) return;
+  audioMergePosition = { ...position };
+  audioMergeVisible.value = true;
+}
+
+async function createMergedAudioNode(payload: { blob: Blob; label: string; duration: number }) {
+  const directory = project.value?.directory;
+  if (!directory || !canvasId.value) throw new Error("当前画布不可用，请重新打开画布");
+  if (!availableNodes.value.some(node => node.type === "remote-audioNode")) {
+    throw new Error("请先启用音频节点插件");
+  }
+  const files = useWorkspaceFiles(directory);
+  const id = crypto.randomUUID();
+  let uploadedPath: string | undefined;
+  try {
+    await canvasHistory.batch(async () => {
+      const file = new File([payload.blob], "merged.wav", { type: "audio/wav" });
+      uploadedPath = await uploadNodeFile(files, id, file);
+      flow.addNodes({
+        id,
+        type: "remote-audioNode",
+        position: { ...audioMergePosition },
+        data: {
+          label: payload.label,
+          outputs: { audio: { dataType: "AUDIO", value: { url: uploadedPath, mimeType: "audio/wav" } } },
+        },
+      });
+      flow.removeSelectedElements();
+      flow.nodesSelectionActive.value = false;
+      const created = flow.findNode(id);
+      if (created) flow.addSelectedNodes([created]);
+    });
+    ElMessage.success(`已合成并生成音频节点（${formatAudioDuration(payload.duration)}）`);
   } catch (error) {
     if (uploadedPath) await files.remove(uploadedPath).catch(() => {});
     throw error;

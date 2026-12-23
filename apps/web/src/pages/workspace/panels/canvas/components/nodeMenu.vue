@@ -132,15 +132,17 @@ import {
   IconLayoutRows,
   IconLayoutGrid,
   IconLayoutDashboard,
+  IconWaveSine,
 } from "@tabler/icons-vue";
 
-const { remoteNodes = [], target, disabled = false, pasteNode, uploadFiles, composeImages, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, canCopyAssets, batchHistory } = defineProps<{
+const { remoteNodes = [], target, disabled = false, pasteNode, uploadFiles, composeImages, composeAudios, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, canCopyAssets, batchHistory } = defineProps<{
   target?: WorkspaceTarget;
   remoteNodes?: { type: string; label: string }[];
   disabled?: boolean;
   pasteNode?: (position: { x: number; y: number }) => Promise<boolean>;
   uploadFiles?: (position: { x: number; y: number }) => void;
   composeImages?: (position: { x: number; y: number }) => void;
+  composeAudios?: (position: { x: number; y: number }) => void;
   saveSelection?: (nodes: GraphNode[]) => void;
   canUndo?: boolean;
   canRedo?: boolean;
@@ -228,7 +230,10 @@ const nodeIcons = computed(() => new Map(filteredNodes.value.map(node => [node.t
 const creationMenu = computed<CascadeMenuItem[]>(() => [
   ...menuItems.value,
   ...(!pendingHandle.value && !pendingGroup.value.length
-    ? [{ id: "imageCollage", label: "图片合成", type: "imageCollage", icon: IconLayoutGrid, disabled: !composeImages, divided: true }]
+    ? [
+      { id: "imageCollage", label: "图片合成", type: "imageCollage", icon: IconLayoutGrid, disabled: !composeImages, divided: true },
+      { id: "audioMerge", label: "音频合成", type: "audioMerge", icon: IconWaveSine, disabled: !composeAudios },
+    ]
     : []),
   {
     id: "upload",
@@ -367,6 +372,11 @@ async function handleCommand(command: unknown) {
   if (command === "imageCollage") {
     menu.value?.handleClose();
     composeImages?.({ ...nodePosition });
+    return;
+  }
+  if (command === "audioMerge") {
+    menu.value?.handleClose();
+    composeAudios?.({ ...nodePosition });
     return;
   }
   if (command === "upload") {

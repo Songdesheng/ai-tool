@@ -32,9 +32,11 @@
       <el-button v-if="splitOutputs && clips.length <= 1" :disabled="disabled || !valid || totalDuration < 0.02" @click="splitInHalf">均分为两段</el-button>
       <template v-if="!splitOutputs">
         <el-button :icon="IconLink" :disabled="disabled || !canMerge" :title="selectedIndex > 0 ? '与前一片段粘合' : '与后一片段粘合'" @click="mergeSegment">粘合</el-button>
+        <el-button :icon="IconCheck" :disabled="disabled || !canKeepOnly" title="移除其他片段，仅保留当前选中的片段" @click="keepOnlySegment">仅保留选中</el-button>
         <el-button :icon="IconTrash" :disabled="disabled || !activeSegment" @click="removeSegment">删除选中片段</el-button>
       </template>
     </div>
+    <p v-if="!splitOutputs && clipExportHint" class="clipHint" aria-live="polite">{{ clipExportHint }}</p>
     <ol v-if="splitOutputs && clips.length > 1" class="clipAuditions">
       <li v-for="(clip, index) in clips" :key="index">
         <button type="button" :class="{ current: selectedIndex === index }" :disabled="disabled || !valid"
@@ -54,7 +56,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElButton } from "element-plus";
-import { IconArrowBackUp, IconArrowForwardUp, IconLink, IconPlayerPause, IconPlayerPlay, IconScissors, IconTrash } from "@tabler/icons-vue";
+import { IconArrowBackUp, IconArrowForwardUp, IconCheck, IconLink, IconPlayerPause, IconPlayerPlay, IconScissors, IconTrash } from "@tabler/icons-vue";
 import { t, translate } from "@toonflow/i18n/vue";
 import { maxAudioCuts } from "../audioProcessing";
 import type { AudioSegment } from "../audioProcessing";
@@ -96,6 +98,19 @@ const canSplit = computed(() => {
   return clip && (!props.splitOutputs || clips.value.length <= maxAudioCuts) && playhead.value - clip.offset >= 0.01 && clip.offset + clip.length - playhead.value >= 0.01;
 });
 const canMerge = computed(() => !!activeSegment.value && groups.value.length > 1);
+const canKeepOnly = computed(() => !!activeSegment.value && groups.value.length > 1);
+const clipExportHint = computed(() => {
+  if (!valid.value || !clips.value.length) return "";
+  if (clips.value.length > 1) {
+    return `将拼接导出全部 ${clips.value.length} 个片段（共 ${totalDuration.value.toFixed(2)} 秒）；如需单独导出「片段 ${selectedIndex.value + 1}」，请先点击「仅保留选中」`;
+  }
+  const single = segments.value[0];
+  const isFullOriginal = segments.value.length === 1 && single && single.start <= 0.01 && Math.abs(single.end - duration.value) <= 0.05;
+  if (isFullOriginal) {
+    return `当前为完整原音频（${totalDuration.value.toFixed(2)} 秒），移动游标点击「分割」后可「仅保留选中」或「删除选中片段」`;
+  }
+  return `将导出当前保留的片段 1（共 ${totalDuration.value.toFixed(2)} 秒）`;
+});
 let playbackClipIndex = 0;
 let playbackPartIndex = 0;
 
@@ -254,6 +269,11 @@ function mergeSegment() {
   commit(next, index);
 }
 
+function keepOnlySegment() {
+  if (props.disabled || !canKeepOnly.value || !activeSegment.value) return;
+  commit([activeSegment.value.map(range => ({ ...range }))], 0, 0);
+}
+
 function removeSegment() {
   if (props.disabled || !activeSegment.value) return;
   const next = groups.value.filter((_, index) => index !== selectedIndex.value);
@@ -341,5 +361,6 @@ function updatePlayback(time: number | undefined) {
     &:has(.cursorInput:focus-visible) { outline: 2px solid var(--el-color-primary); outline-offset: 3px; }
   }
   .editActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; .el-button { margin: 0; } }
+  .clipHint { margin: 8px 0 0; font-size: 12px; line-height: 1.45; color: var(--el-text-color-secondary); text-align: right; }
 }
 </style>

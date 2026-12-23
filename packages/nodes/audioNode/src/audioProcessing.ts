@@ -108,10 +108,20 @@ export async function processAudio(ffmpeg: BrowserFfmpegFactory, source: string,
   const inputOptions = audioInputOptions(options.pcm);
   const media = await probeAudio(ffmpeg, source, signal, inputOptions);
   const duration = audioDuration(media);
-  if (options.action === "audioClip" && (!Array.isArray(options.segments) || options.segments.length === 0
-    || options.segments.some(segment => !segment || !Number.isFinite(segment.start) || !Number.isFinite(segment.end)
-      || segment.start < 0 || segment.end <= segment.start || segment.end > duration))) {
-    throw new Error("每个片段须满足 0 ≤ 开始时间 < 结束时间 ≤ 音频时长");
+  let clipSegments: AudioSegment[] = [];
+  if (options.action === "audioClip") {
+    if (!Array.isArray(options.segments) || options.segments.length === 0) {
+      throw new Error("每个片段须满足 0 ≤ 开始时间 < 结束时间 ≤ 音频时长");
+    }
+    clipSegments = options.segments.map(segment => {
+      if (!segment || !Number.isFinite(segment.start) || !Number.isFinite(segment.end)
+        || segment.start < 0 || segment.end <= segment.start || segment.end > duration + 0.05) {
+        throw new Error("每个片段须满足 0 ≤ 开始时间 < 结束时间 ≤ 音频时长");
+      }
+      const end = Math.min(segment.end, duration);
+      if (end <= segment.start) throw new Error("每个片段须满足 0 ≤ 开始时间 < 结束时间 ≤ 音频时长");
+      return { start: segment.start, end };
+    });
   }
 
   const command = ffmpeg(source).output(options.outputPath).noVideo().audioCodec("libmp3lame").audioBitrate(192).format("mp3");
@@ -119,9 +129,9 @@ export async function processAudio(ffmpeg: BrowserFfmpegFactory, source: string,
   if (options.action === "audioSpeed") {
     command.audioFilters(tempoFilter(options.speed)).outputOptions("-map", "0:a:0");
   } else {
-    const filters = options.segments.map((segment, index) =>
+    const filters = clipSegments.map((segment, index) =>
       `[0:a:0]atrim=start=${segment.start}:end=${segment.end},asetpts=PTS-STARTPTS[part${index}]`);
-    filters.push(`${options.segments.map((_segment, index) => `[part${index}]`).join("")}concat=n=${options.segments.length}:v=0:a=1[result]`);
+    filters.push(`${clipSegments.map((_segment, index) => `[part${index}]`).join("")}concat=n=${clipSegments.length}:v=0:a=1[result]`);
     command.complexFilter(filters).outputOptions("-map", "[result]");
   }
   await runCommand(command, signal);
