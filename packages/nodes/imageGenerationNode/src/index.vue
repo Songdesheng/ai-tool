@@ -51,6 +51,7 @@
         :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy"
         @select="outputs.image = { dataType: 'IMAGE', value: $event }"
         @fullscreen="previewVisible = true" />
+      <nodeGenerationError :error="generating ? undefined : generationError" @dismiss="clearError" />
     </mediaNodePreview>
     <template v-if="editor?.mode !== 'mark'" #bottom>
       <div v-if="lightingVisible" ref="lightingTarget" />
@@ -166,6 +167,7 @@ import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
+import nodeGenerationError from "@toonflow/node-shared/nodeGenerationError";
 import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 import { getModelFormValues, useImageModelForm, useModelMemory } from "@toonflow/node-shared/useModelForm";
 import promptInput from "@toonflow/node-shared/promptInput";
@@ -289,7 +291,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return generateInpaint(recovery.input, recovery.inpaint, signal, (results[0] ?? []).filter(result => result.mediaType === "image"));
   },
 });
-const { generating, running, costBlocked, pendingRecovery, cancelling, stageText } = generationState;
+const { generating, running, costBlocked, pendingRecovery, cancelling, stageText, generationError, clearError } = generationState;
 watch(generating, value => {
   if (!value && (modelsRefreshPending || !models.value.length)) void refreshProviderModels();
 });

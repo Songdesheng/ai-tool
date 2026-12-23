@@ -10,7 +10,7 @@
         <icon-circle-x-filled class="errorIcon" :size="22" />
         <div class="cardBody">
           <div class="cardTitle">{{ top.title }}</div>
-          <nodeError :message="top.message" :context="top.title" :signal="top.controller.signal" />
+          <nodeError :message="top.message" :context="top.title" :caution="top.caution" :signal="top.controller.signal" />
         </div>
       </div>
     </div>

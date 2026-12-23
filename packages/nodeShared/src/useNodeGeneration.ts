@@ -5,8 +5,15 @@ import { useNodeCollab, useNodePersistence, type NodePersistenceContext } from "
 import { findNodeModel, type NodeAudioRequest, type NodeImageRequest, type NodeMediaModel, type NodeMediaPrice, type NodeMediaPriceRequest, type NodeMediaResult, type NodeMediaTaskStatus, type NodeVideoRequest, type useNodeAi } from "@toonflow/nodes-scaffold/nodeAi";
 import type { NodeOutputs } from "@toonflow/nodes-scaffold/values";
 import { getNodeProviderLabel } from "./groupNodeModels";
-import { showNodeError } from "./showNodeError";
+import { attachNodeErrorCaution, buildGenerationRetryCaution, showNodeError } from "./showNodeError";
 import { sumMediaPrices, type useMediaPrice } from "./useMediaPrice";
+
+export type NodeGenerationError = {
+  message: string;
+  providerLabel?: string;
+  providerTaskId?: string;
+  at: number;
+};
 
 export type NodeGenerationTask = {
   taskId: string;
@@ -50,11 +57,11 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   const collab = useNodeCollab();
   const confirmMediaCost = inject<ConfirmMediaCost | undefined>("confirmMediaCost", undefined);
   // ACT: 单任务仍保存为对象；批量任务（如多段重拍）保存为数组，整批一起成功、失败或取消。
-  const savedData = computed(() => node.data as { mediaTask?: NodeGenerationTask | NodeGenerationTask[] });
+  const savedData = computed(() => node.data as { mediaTask?: NodeGenerationTask | NodeGenerationTask[]; generationError?: NodeGenerationError });
   const savedTasks = () => [savedData.value.mediaTask ?? []].flat();
   const lifetime = new AbortController();
   const costCancelled = Symbol();
-  let execution: { controller: AbortController; context?: NodePersistenceContext; taskId?: string } | undefined;
+  let execution: { controller: AbortController; context?: NodePersistenceContext; taskId?: string; providerLabel?: string } | undefined;
   let recoveryController: AbortController | undefined;
   let recovering: Promise<void> | undefined;
   let attemptedTaskId = "";
@@ -69,7 +76,31 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     return current.stage || undefined;
   });
   const error = ref("");
+  const generationError = computed(() => savedData.value.generationError);
   const cancelling = ref(false);
+
+  function resolveProviderLabel(providerId?: string): string | undefined {
+    if (!providerId) return undefined;
+    const matched = options?.models?.value.find(item => item.providerId === providerId);
+    return (matched ? getNodeProviderLabel(matched) : "") || providerId;
+  }
+
+  function extractProviderTaskId(data: unknown): string | undefined {
+    if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+    const record = data as Record<string, unknown>;
+    for (const key of ["taskId", "task_id", "id", "requestId", "request_id"]) {
+      const value = record[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return undefined;
+  }
+
+  function clearError() {
+    error.value = "";
+    if (!savedData.value.generationError) return;
+    delete savedData.value.generationError;
+    if (findNode(id) === node) void getPersistence?.()?.save().catch(() => {});
+  }
   // 多人协同：其他成员的任务只显示进行中，本机不复查、不取消服务端任务，结果随对方的画布修改同步过来；停止只标记取消，由提交方取消服务端任务。
   const foreign = (task: NodeGenerationTask) => !!task.peer && task.peer !== (collab?.peer() ?? "");
   const remoteRunning = computed(() => needsRecovery() && savedTasks().some(foreign));
@@ -213,11 +244,12 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     const requests = items.map(item => ({ ...JSON.parse(JSON.stringify(item.input)), mediaType }) as NodeMediaPriceRequest);
     const recoveries = items.map(item => item.recoveryData === undefined ? undefined : JSON.parse(JSON.stringify(item.recoveryData)));
     const first = requests[0]!;
+    const providerLabel = getNodeProviderLabel(findNodeModel(options.models?.value ?? [], first) ?? { providerId: first.providerId, providerLabel: "" }) || first.providerId;
+    if (execution) execution.providerLabel = providerLabel;
     const getQuote = (request: NodeMediaPriceRequest, quoteSignal: AbortSignal) => options.quote ? options.quote.getQuote(request, quoteSignal)
       : findNodeModel(options.models?.value ?? [], request)?.supportsPrice ? options.ai.getMediaPrice(request, quoteSignal) : Promise.resolve(null);
     const confirmed = await confirmMediaCost(
-      { providerId: first.providerId, mediaType,
-        providerLabel: getNodeProviderLabel(findNodeModel(options.models?.value ?? [], first) ?? { providerId: first.providerId, providerLabel: "" }) || first.providerId },
+      { providerId: first.providerId, mediaType, providerLabel },
       async quoteSignal => sumMediaPrices(await Promise.all(requests.map(request => getQuote(request, quoteSignal)))),
       waitingSignal,
     );
@@ -283,23 +315,51 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   async function execute(action: (context?: NodePersistenceContext) => Promise<void>) {
     if (cancelling.value) throw new Error("任务正在取消，请稍后重试");
     if (generating.value) throw new Error("节点正在生成，请等待完成");
-    const active = execution = { controller: new AbortController(), context: getPersistence?.(), taskId: needsRecovery() ? savedTasks()[0]?.taskId : undefined };
+    const active = execution = {
+      controller: new AbortController(),
+      context: getPersistence?.(),
+      taskId: needsRecovery() ? savedTasks()[0]?.taskId : undefined,
+      providerLabel: resolveProviderLabel(savedTasks()[0]?.providerId),
+    };
     status.value = active.taskId || !options?.quote ? "running" : "preparing";
     error.value = "";
+    if (savedData.value.generationError) delete savedData.value.generationError;
     try {
       await action(active.context);
       await finish(AbortSignal.any([lifetime.signal, active.controller.signal]));
       status.value = "succeeded";
+      if (savedData.value.generationError) delete savedData.value.generationError;
     } catch (failure) {
       if (failure === costCancelled || !active.taskId && (active.controller.signal.aborted || lifetime.signal.aborted)) {
         status.value = "idle";
         return;
       }
-      if (active.taskId && active.taskId === savedTasks()[0]?.taskId) await release();
-      status.value = "failed";
+      const failedTask = savedTasks()[0];
+      const providerLabel = active.providerLabel || resolveProviderLabel(failedTask?.providerId);
+      const providerTaskId = extractProviderTaskId(failedTask?.providerData);
+      const isAborted = failure instanceof Error && failure.name === "AbortError";
       const message = (failure as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      error.value = failure instanceof Error && failure.name === "AbortError" ? "生成已取消"
+      const errorText = isAborted ? "生成已取消"
         : message || (failure instanceof Error ? failure.message : "生成失败");
+      if (!isAborted && findNode(id) === node) {
+        savedData.value.generationError = {
+          message: errorText,
+          ...(providerLabel ? { providerLabel } : {}),
+          ...(providerTaskId ? { providerTaskId } : {}),
+          at: Date.now(),
+        };
+        attachNodeErrorCaution(failure, buildGenerationRetryCaution(providerLabel));
+      }
+      let released = false;
+      if (active.taskId && active.taskId === savedTasks()[0]?.taskId) {
+        await release();
+        released = true;
+      }
+      if (!isAborted && !released && !lifetime.signal.aborted && findNode(id) === node) {
+        await getPersistence?.()?.save().catch(() => {});
+      }
+      status.value = "failed";
+      error.value = errorText;
       throw failure;
     } finally {
       if (execution === active) {
@@ -390,5 +450,5 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   }, { deep: true, flush: "sync" });
   onScopeDispose(() => lifetime.abort());
 
-  return { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, stageText, run, generate, generateBatch, resume, cancel: cancelGeneration };
+  return { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, stageText, generationError, clearError, run, generate, generateBatch, resume, cancel: cancelGeneration };
 }

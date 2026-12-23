@@ -59,6 +59,7 @@
         :disabled="generating || deleting || uploading || actions?.processing || actions?.creatingAnalysis"
         @select="outputs.video = { dataType: 'VIDEO', value: $event }"
         @fullscreen="player?.enterFullscreen()" />
+      <nodeGenerationError :error="generating ? undefined : generationError" @dismiss="clearError" />
     </mediaNodePreview>
     <template #bottom>
       <el-card class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
@@ -195,6 +196,7 @@ import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
+import nodeGenerationError from "@toonflow/node-shared/nodeGenerationError";
 import { getModelFormValues, useModelForm, useModelMemory } from "@toonflow/node-shared/useModelForm";
 import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 import { getPromptText } from "@toonflow/node-shared/promptText";
@@ -681,7 +683,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return clips.every(clip => typeof clip?.source === "string") ? applyRetake(tasks[0]!.directory, results, clips as RetakeRecovery[], signal) : Promise.resolve(results[0] ?? []);
   },
 });
-const { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, stageText } = generationState;
+const { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, stageText, generationError, clearError } = generationState;
 // 生成遮罩显示“生成中(14s)”，秒数从提交算起；其他成员的任务没有进度，只显示“生成中”。
 const now = ref(Date.now());
 watch(() => !!progress.value, (active, _previous, onCleanup) => {

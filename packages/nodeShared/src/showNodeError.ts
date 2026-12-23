@@ -3,14 +3,36 @@ import { ElNotification } from "element-plus";
 import nodeError from "./components/nodeError.vue";
 import nodeErrorStack from "./components/nodeErrorStack.vue";
 
-export interface NodeErrorItem { id: symbol; title: string; message: string; controller: AbortController }
+export interface NodeErrorItem { id: symbol; title: string; message: string; caution?: string; controller: AbortController }
+
+const errorCautionSymbol = Symbol.for("toonflow.nodeErrorCaution");
+
+export function buildGenerationRetryCaution(providerLabel?: string): string {
+  const target = providerLabel?.trim() ? `「${providerLabel.trim()}」` : "对应供应商";
+  return `请谨慎重试，避免多次扣费。任务可能已在${target}平台创建或扣费，重试前请先到${target}平台查看任务状态。`;
+}
+
+export function attachNodeErrorCaution(error: unknown, caution: string) {
+  if (!error || (typeof error !== "object" && typeof error !== "function") || !caution.trim()) return;
+  try {
+    Object.defineProperty(error, errorCautionSymbol, { value: caution.trim(), configurable: true });
+  } catch {
+    // 忽略只读或冻结对象。
+  }
+}
+
+function readNodeErrorCaution(error: unknown): string | undefined {
+  if (!error || (typeof error !== "object" && typeof error !== "function")) return undefined;
+  const value = (error as Record<symbol, unknown>)[errorCautionSymbol];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
 
 // ACT: 每个节点插件各自打包一份本模块，打开中的错误列表挂在 window 上，所有节点的常驻错误才能叠进同一条通知。
 const sharedWindow = window as Window & { toonflowNodeErrors?: NodeErrorItem[] };
 // 没人动过的错误通知在最后一条错误出现后多久自动关闭。
 const errorLifetime = 10000;
 
-export function showNodeError(error: unknown, title: string) {
+export function showNodeError(error: unknown, title: string, options?: { caution?: string }) {
   if (error instanceof Error && error.name === "AbortError") return;
   const failure = error as { code?: unknown; data?: { code?: unknown }; response?: { data?: { message?: unknown; data?: { code?: unknown } } } } | null;
   const response = failure?.response?.data;
@@ -19,7 +41,8 @@ export function showNodeError(error: unknown, title: string) {
   const detail = response?.message;
   const message = typeof detail === "string" && detail.trim() ? detail
     : error instanceof Error ? error.message : typeof error === "string" ? error : title;
-  const item: NodeErrorItem = { id: Symbol(), title, message: message || title, controller: new AbortController() };
+  const caution = options?.caution?.trim() || readNodeErrorCaution(error);
+  const item: NodeErrorItem = { id: Symbol(), title, message: message || title, ...(caution ? { caution } : {}), controller: new AbortController() };
   if (missingFfmpeg) {
     ElNotification({
       title,

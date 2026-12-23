@@ -2,6 +2,10 @@
   <div class="nodeErrorContent">
     <div class="errorLabel">错误详情</div>
     <div class="errorDetail" tabindex="0">{{ message }}</div>
+    <div v-if="caution" class="errorCaution" role="alert">
+      <icon-alert-triangle class="cautionIcon" :size="15" aria-hidden="true" />
+      <span>{{ caution }}</span>
+    </div>
     <div v-if="!explanation || explaining" class="explainControls">
       <template v-if="models.length">
         <div class="errorLabel">用于解释错误的文本模型</div>
@@ -30,11 +34,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { ElButton, ElNotification, ElSelect, ElOption, ElOptionGroup } from "element-plus";
+import { IconAlertTriangle } from "@tabler/icons-vue";
 import { getNodeModelIdentity, getNodeModelKey, useNodeAi, useNodeModelSelection, type NodeAiModel } from "@toonflow/nodes-scaffold/nodeAi";
 import { getNodeProviderLabel, getPlatformName, groupNodeModels } from "../groupNodeModels";
 import modelLabel from "./modelLabel.vue";
 
-const props = defineProps<{ message: string; context: string; signal: AbortSignal }>();
+const props = defineProps<{ message: string; context: string; caution?: string; signal: AbortSignal }>();
 const ai = useNodeAi({ onModelsChanged: async () => { models.value = await ai.getModels(props.signal); } });
 const explaining = ref(false);
 const explanation = ref("");
@@ -114,6 +119,25 @@ async function explainError() {
       overflow: auto;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
+    }
+
+    .errorCaution {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      margin-top: 8px;
+      padding: 7px 9px;
+      border: 1px solid color-mix(in srgb, var(--el-color-warning) 45%, transparent);
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--el-color-warning) 12%, transparent);
+      color: var(--el-color-warning);
+      font-size: 12px;
+      line-height: 1.45;
+
+      .cautionIcon {
+        flex-shrink: 0;
+        margin-top: 1px;
+      }
     }
 
     .explainControls {

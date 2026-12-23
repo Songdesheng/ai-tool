@@ -62,6 +62,7 @@
           :disabled="generating || deleting || uploading"
           @select="applyLookImage"
           @fullscreen="previewVisible = true" />
+        <nodeGenerationError :error="generating ? undefined : generationError" @dismiss="clearError" />
       </div>
 
       <div class="characterTray nodrag nopan" @pointerdown.stop @mousedown.stop @dblclick.stop>
@@ -296,6 +297,7 @@ import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { useMediaPrice } from "@toonflow/node-shared/useMediaPrice";
 import { getModelFormValues, useImageModelForm, useModelMemory } from "@toonflow/node-shared/useModelForm";
 import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
+import nodeGenerationError from "@toonflow/node-shared/nodeGenerationError";
 import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 
 defineOptions({
@@ -460,7 +462,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return all;
   },
 });
-const { generating, running, costBlocked, pendingRecovery, cancelling, stageText } = generationState;
+const { generating, running, costBlocked, pendingRecovery, cancelling, stageText, generationError, clearError } = generationState;
 
 watch(generating, value => {
   if (!value && (modelsRefreshPending || !models.value.length)) void refreshProviderModels();
