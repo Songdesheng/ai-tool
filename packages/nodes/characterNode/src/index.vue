@@ -50,6 +50,14 @@
               <icon-folder :size="16" aria-hidden="true" />
               <span>素材库</span>
             </button>
+            <button type="button" class="emptyActionButton" :disabled="generating || deleting || uploading" @click.stop="openCanvasImagePicker">
+              <icon-photo :size="16" aria-hidden="true" />
+              <span>从画布选择</span>
+            </button>
+            <button v-if="pickNodeQuickStudioFile" type="button" class="emptyActionButton" :disabled="generating || deleting || uploading" @click.stop="pickImageFromQuickStudio">
+              <icon-sparkles :size="16" aria-hidden="true" />
+              <span>图片创作</span>
+            </button>
           </div>
           <p class="emptyHint">或选中后在下方直接生成</p>
         </div>
@@ -173,6 +181,8 @@
                 <el-dropdown-item command="rename" :icon="IconPencil">重命名造型</el-dropdown-item>
                 <el-dropdown-item command="upload" :icon="IconUpload">上传 / 替换图片</el-dropdown-item>
                 <el-dropdown-item v-if="files.pickAsset" command="library" :icon="IconFolder">从素材库选择</el-dropdown-item>
+                <el-dropdown-item command="canvas" :icon="IconPhoto">从画布选择</el-dropdown-item>
+                <el-dropdown-item v-if="pickNodeQuickStudioFile" command="quickStudio" :icon="IconSparkles">从图片创作选择</el-dropdown-item>
                 <el-dropdown-item v-if="data.looks.length > 1" divided command="delete" :icon="IconTrash">删除当前造型</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -266,6 +276,35 @@
     </template>
   </nodeSkeleton>
 
+  <el-dialog
+    v-model="canvasImageDialogVisible"
+    class="characterCanvasImageDialog"
+    title="从画布选择图片"
+    width="min(760px, 88vw)"
+    alignCenter
+    appendToBody
+    destroyOnClose>
+    <div v-if="!canvasImageOptions.length" class="canvasImageEmpty">
+      当前画布暂无可选图片节点
+    </div>
+    <div v-else class="canvasImageGrid">
+      <button
+        v-for="item in canvasImageOptions"
+        :key="item.key"
+        type="button"
+        class="canvasImageCard"
+        :disabled="uploading"
+        :title="item.label"
+        @click="selectCanvasImage(item)">
+        <div class="canvasImageThumb">
+          <img v-if="item.thumbUrl" :src="item.thumbUrl" :alt="item.label" loading="lazy" draggable="false" />
+          <icon-photo v-else :size="24" aria-hidden="true" />
+        </div>
+        <span class="canvasImageLabel">{{ item.label }}</span>
+      </button>
+    </div>
+  </el-dialog>
+
   <el-image-viewer
     v-if="previewVisible && previewUrl"
     :urlList="[previewUrl]"
@@ -274,13 +313,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
-import { ElButton, ElCard, ElDropdown, ElDropdownItem, ElDropdownMenu, ElImageViewer, ElMessage, ElOption, ElOptionGroup, ElPopover } from "element-plus";
+import { computed, inject, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { ElButton, ElCard, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElImageViewer, ElMessage, ElOption, ElOptionGroup, ElPopover } from "element-plus";
 import {
   IconArrowUp,
   IconDots,
   IconFolder,
   IconPencil,
+  IconPhoto,
   IconPlayerStopFilled,
   IconPlus,
   IconSparkles,
@@ -395,7 +435,9 @@ const modelsLoading = ref(false);
 const modelsLoaded = ref(false);
 const uploading = ref(false);
 const previewVisible = ref(false);
+const canvasImageDialogVisible = ref(false);
 const voicePopoverVisible = ref(false);
+const pickNodeQuickStudioFile = inject<((targetId: string, kind: "image" | "video") => Promise<File | undefined>) | undefined>("pickNodeQuickStudioFile", undefined);
 const editingLookName = ref(false);
 const lookNameDraft = ref("");
 const lookNameInput = ref<HTMLInputElement>();
@@ -579,10 +621,74 @@ function handleLookCommand(command: string) {
   if (command === "rename") void startRenameLook();
   else if (command === "upload") triggerImageUpload();
   else if (command === "library") void pickImageFromLibrary();
+  else if (command === "canvas") openCanvasImagePicker();
+  else if (command === "quickStudio") void pickImageFromQuickStudio();
   else if (command === "delete" && data.value.looks.length > 1 && activeLook.value) {
     const remaining = data.value.looks.filter(item => item.id !== activeLook.value!.id);
     data.value.looks = remaining;
     data.value.activeLookId = remaining[0]!.id;
+  }
+}
+
+type CanvasImageOption = {
+  key: string;
+  label: string;
+  path: string;
+  mimeType: string;
+  thumbUrl: string;
+};
+
+const canvasImageOptions = computed<CanvasImageOption[]>(() => {
+  if (!canvasImageDialogVisible.value) return [];
+  let workspace: ReturnType<typeof files.getWorkspaceFiles> | undefined;
+  try {
+    workspace = files.getWorkspaceFiles();
+  } catch {
+    return [];
+  }
+  const list: CanvasImageOption[] = [];
+  for (const item of getNodes.value) {
+    if (item.hidden || item.id === id) continue;
+    for (const { output } of getAssetOutputs(item.data ?? {})) {
+      if (output.dataType !== "IMAGE" || typeof output.value !== "object" || !output.value.url) continue;
+      const path = output.value.url;
+      list.push({
+        key: `${item.id}:${path}`,
+        label: String(item.data?.label || path.split("/").pop() || "画布图片"),
+        path,
+        mimeType: output.value.mimeType || "image/png",
+        thumbUrl: workspace.thumbnailUrl?.(path, 512) ?? "",
+      });
+    }
+  }
+  return list;
+});
+
+function openCanvasImagePicker() {
+  if (generating.value || deleting.value || uploading.value) return;
+  canvasImageDialogVisible.value = true;
+}
+
+async function selectCanvasImage(option: CanvasImageOption) {
+  if (uploading.value) return;
+  canvasImageDialogVisible.value = false;
+  try {
+    const buffer = await files.getWorkspaceFiles().read(option.path);
+    const baseName = option.path.split(/[\\/]/).pop() || "image.png";
+    const file = new File([buffer], baseName, { type: option.mimeType || "image/png" });
+    await saveUploadedImage(file);
+  } catch (error) {
+    showNodeError(error, "从画布读取图片失败");
+  }
+}
+
+async function pickImageFromQuickStudio() {
+  if (!pickNodeQuickStudioFile || uploading.value) return;
+  try {
+    const file = await pickNodeQuickStudioFile(id, "image");
+    if (file) await saveUploadedImage(file);
+  } catch (error) {
+    showNodeError(error, "从图片创作读取图片失败");
   }
 }
 
@@ -1154,6 +1260,71 @@ nodeEvent.on("delete", async () => {
 
     &:disabled {
       opacity: 0.4;
+    }
+  }
+}
+
+.canvasImageEmpty {
+  padding: 36px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+
+.canvasImageGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 10px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 2px;
+
+  .canvasImageCard {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px;
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: 9px;
+    background: var(--el-fill-color-lighter);
+    color: var(--el-text-color-primary);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+
+    &:hover:not(:disabled) {
+      border-color: var(--el-color-primary);
+      transform: translateY(-1px);
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .canvasImageThumb {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--el-fill-color-darker);
+      color: var(--el-text-color-placeholder);
+
+      img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+    }
+
+    .canvasImageLabel {
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
   }
 }

@@ -548,12 +548,13 @@ provide("uploadNodeReferences", (targetId: string, targetHandleId: string, files
 
 type QuickStudioSelection = {
   target: GraphNode;
-  targetHandleId: string;
+  targetHandleId?: string;
   mediaTypes: QuickMediaType[];
   directory: string;
   controller: AbortController;
   signal: AbortSignal;
-  resolve: () => void;
+  resolve: (file?: File) => void;
+  onPick?: (files: File[]) => void;
 };
 const quickStudioSelection = shallowRef<QuickStudioSelection>();
 const quickStudioImporting = ref(false);
@@ -563,12 +564,12 @@ const quickStudioDialogTitle = computed(() => {
   return types.includes("video") ? "视频创作记录" : "图片创作记录";
 });
 
-function finishQuickStudioSelection() {
+function finishQuickStudioSelection(file?: File) {
   const selection = quickStudioSelection.value;
   quickStudioSelection.value = undefined;
   quickStudioImporting.value = false;
   selection?.controller.abort();
-  selection?.resolve();
+  selection?.resolve(file);
 }
 
 function quickStudioFileName(item: QuickHistoryItem) {
@@ -595,8 +596,13 @@ async function confirmQuickStudioPick(payload: { directory: string; items: Quick
       const mimeType = getMediaMimeType({ name, type: item.mimeType || "" });
       files.push(new File([buffer], name, { type: mimeType }));
     }
-    await importNodeReferences(selection.target.id, selection.targetHandleId, files, selection.signal);
-    if (quickStudioSelection.value === selection) finishQuickStudioSelection();
+    if (selection.onPick) {
+      selection.onPick(files);
+      if (quickStudioSelection.value === selection) finishQuickStudioSelection(files[0]);
+    } else if (selection.targetHandleId) {
+      await importNodeReferences(selection.target.id, selection.targetHandleId, files, selection.signal);
+      if (quickStudioSelection.value === selection) finishQuickStudioSelection();
+    }
   } catch (error) {
     if (!selection.signal.aborted) {
       ElMessage.error(axios.isAxiosError<{ message: string }>(error) ? error.response?.data.message || error.message : error instanceof Error ? error.message : "拉取创作素材失败");
@@ -617,7 +623,32 @@ provide("selectNodeQuickStudio", publicWeb.value ? undefined : (targetId: string
   return new Promise<void>(resolve => {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, canvasController.signal, workspaceController.signal]);
-    quickStudioSelection.value = { target, targetHandleId, mediaTypes: filteredTypes, directory, controller, signal, resolve };
+    quickStudioSelection.value = { target, targetHandleId, mediaTypes: filteredTypes, directory, controller, signal, resolve: () => resolve() };
+    signal.addEventListener("abort", () => {
+      if (quickStudioSelection.value?.signal === signal) finishQuickStudioSelection();
+    }, { once: true });
+  });
+});
+
+provide("pickNodeQuickStudioFile", publicWeb.value ? undefined : (targetId: string, kind: QuickMediaType) => {
+  finishAssetSelection();
+  finishAssetPick();
+  finishQuickStudioSelection();
+  const target = findNode(targetId);
+  const directory = project.value?.directory;
+  if (publicWeb.value || !target || !directory || !props.active || !canvasId.value) return Promise.resolve(undefined);
+  return new Promise<File | undefined>(resolve => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, canvasController.signal, workspaceController.signal]);
+    quickStudioSelection.value = {
+      target,
+      mediaTypes: [kind],
+      directory,
+      controller,
+      signal,
+      resolve,
+      onPick: () => {},
+    };
     signal.addEventListener("abort", () => {
       if (quickStudioSelection.value?.signal === signal) finishQuickStudioSelection();
     }, { once: true });
