@@ -2,6 +2,14 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 
 export type CollageFitMode = "cover" | "contain";
 export type CollageBackground = "black" | "white" | "transparent";
+export type CollageCompressionLevel = "losslessPng" | "losslessWebp" | "ultra" | "high" | "balanced" | "targetSize";
+
+export type CollageCompressionOption = {
+  value: CollageCompressionLevel;
+  label: string;
+  hint: string;
+  quality?: number;
+};
 
 export type CollageLayoutPreset = {
   id: string;
@@ -65,9 +73,105 @@ export const collageRatioOptions: CollageRatioOption[] = [
 
 export const collageGapOptions = [0, 8, 16, 24] as const;
 
+export const collageCompressionOptions: CollageCompressionOption[] = [
+  { value: "losslessPng", label: "无损 PNG", hint: "100% 原始无损 PNG" },
+  { value: "losslessWebp", label: "无损 WebP", hint: "100% 像素无损，体积比 PNG 小 30–45%", quality: 1 },
+  { value: "ultra", label: "超清 98%", hint: "WebP 98%，肉眼几乎无损且大幅瘦身", quality: 0.98 },
+  { value: "high", label: "轻度 92%", hint: "WebP 92%，高画质小体积", quality: 0.92 },
+  { value: "balanced", label: "均衡 82%", hint: "WebP 82%，画质与体积均衡", quality: 0.82 },
+  { value: "targetSize", label: "按目标体积", hint: "自动寻找不超过上限的最高 WebP 画质" },
+];
+
+export const collageTargetSizePresets = [10, 14, 20, 28] as const;
+
 // 兼顾最高画质（8K 级约 6700 万像素）与浏览器 Canvas 硬件上限、缩略图解码稳定性。
 const maxCanvasEdge = 8192;
 const maxCanvasPixels = 67_108_864;
+const estimateMaxEdge = 1280;
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 1 : 2)} MB`;
+}
+
+export function resolveCollageOutputFormat(
+  compression: CollageCompressionLevel,
+  _background: CollageBackground,
+  targetSizeMb = 14,
+): { mimeType: string; ext: string; formatLabel: string; quality?: number } {
+  const option = collageCompressionOptions.find(item => item.value === compression) ?? collageCompressionOptions[0]!;
+  if (option.value === "losslessPng") {
+    return { mimeType: "image/png", ext: "png", formatLabel: "无损 PNG" };
+  }
+  if (option.value === "losslessWebp") {
+    return { mimeType: "image/webp", ext: "webp", formatLabel: "无损 WebP（100%）", quality: 1 };
+  }
+  if (option.value === "targetSize") {
+    const safeMb = Math.max(1, Math.min(100, Math.round(targetSizeMb || 14)));
+    return { mimeType: "image/webp", ext: "webp", formatLabel: `WebP 自动最优（≤ ${safeMb} MB）` };
+  }
+  const quality = option.quality ?? 0.92;
+  const percent = Math.round(quality * 100);
+  return { mimeType: "image/webp", ext: "webp", formatLabel: `WebP（${percent}% 画质）`, quality };
+}
+
+function encodeCanvasBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: number): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      value => value ? resolve(value) : reject(new Error("合成图片编码失败")),
+      mimeType,
+      quality,
+    );
+  });
+}
+
+async function encodeWebpToTargetSize(
+  canvas: HTMLCanvasElement,
+  targetBytes: number,
+  signal?: AbortSignal,
+): Promise<{ blob: Blob; qualityLabel: string }> {
+  signal?.throwIfAborted();
+  // 先尝试 100% 无损 WebP，若未超限直接保留最高无损画质。
+  const lossless = await encodeCanvasBlob(canvas, "image/webp", 1);
+  signal?.throwIfAborted();
+  if (lossless.size <= targetBytes) {
+    return { blob: lossless, qualityLabel: "无损 WebP" };
+  }
+
+  // 再尝试 99% 超清近无损。
+  const nearLossless = await encodeCanvasBlob(canvas, "image/webp", 0.99);
+  signal?.throwIfAborted();
+  if (nearLossless.size <= targetBytes) {
+    return { blob: nearLossless, qualityLabel: "WebP 99%" };
+  }
+
+  // 在 [0.50, 0.99] 区间做 6 轮二分查找，寻找不超过目标体积的最高画质。
+  let low = 0.5;
+  let high = 0.99;
+  let bestBlob: Blob | undefined;
+  let bestQuality = low;
+  for (let step = 0; step < 6; step++) {
+    signal?.throwIfAborted();
+    const mid = Math.round(((low + high) / 2) * 1000) / 1000;
+    const candidate = await encodeCanvasBlob(canvas, "image/webp", mid);
+    signal?.throwIfAborted();
+    if (candidate.size <= targetBytes) {
+      bestBlob = candidate;
+      bestQuality = mid;
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  if (bestBlob) {
+    return { blob: bestBlob, qualityLabel: `WebP ${Math.round(bestQuality * 100)}%` };
+  }
+
+  // 极端大分辨率下 50% 仍超限时兜底尝试 40% 避免报错。
+  const fallback = await encodeCanvasBlob(canvas, "image/webp", 0.4);
+  return { blob: fallback, qualityLabel: "WebP 40%" };
+}
 
 export function resolveCollageRatio(
   ratioKey: string,
@@ -221,7 +325,201 @@ function drawCellIndexBadge(
   ctx.restore();
 }
 
-export async function renderCollagePng(options: {
+function loadPreviewImage(url: string, signal?: AbortSignal): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException("已取消", "AbortError"));
+      return;
+    }
+    const image = new Image();
+    image.crossOrigin = "anonymous";
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+      image.onload = null;
+      image.onerror = null;
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(signal?.reason ?? new DOMException("已取消", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    image.onload = () => {
+      cleanup();
+      resolve(image);
+    };
+    image.onerror = () => {
+      cleanup();
+      reject(new Error("预览图加载失败"));
+    };
+    image.src = url;
+  });
+}
+
+function drawCollageSources(
+  ctx: CanvasRenderingContext2D,
+  sources: Array<{ source: CanvasImageSource; width: number; height: number } | null>,
+  options: {
+    width: number;
+    height: number;
+    gap: number;
+    rows: number;
+    cols: number;
+    fitMode: CollageFitMode;
+    background: CollageBackground;
+    showIndexBadge: boolean;
+    indexLabels?: string[];
+  },
+) {
+  const { width, height, gap, rows, cols, fitMode, background, showIndexBadge, indexLabels } = options;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (background !== "transparent") {
+    ctx.fillStyle = background === "white" ? "#ffffff" : "#000000";
+    ctx.fillRect(0, 0, width, height);
+  } else {
+    ctx.clearRect(0, 0, width, height);
+  }
+
+  const usableWidth = width - gap * (cols - 1);
+  const usableHeight = height - gap * (rows - 1);
+
+  for (let row = 0; row < rows; row++) {
+    const top = Math.floor((row * usableHeight) / rows) + row * gap;
+    const bottom = Math.floor(((row + 1) * usableHeight) / rows) + row * gap;
+    const cellHeight = Math.max(1, bottom - top);
+
+    for (let col = 0; col < cols; col++) {
+      const entry = sources[row * cols + col];
+      if (!entry || entry.width <= 0 || entry.height <= 0) continue;
+      const left = Math.floor((col * usableWidth) / cols) + col * gap;
+      const right = Math.floor(((col + 1) * usableWidth) / cols) + col * gap;
+      const cellWidth = Math.max(1, right - left);
+
+      const srcRatio = entry.width / entry.height;
+      const dstRatio = cellWidth / cellHeight;
+
+      if (fitMode === "cover") {
+        let sx = 0;
+        let sy = 0;
+        let sw = entry.width;
+        let sh = entry.height;
+        if (srcRatio > dstRatio) {
+          sw = entry.height * dstRatio;
+          sx = (entry.width - sw) / 2;
+        } else if (srcRatio < dstRatio) {
+          sh = entry.width / dstRatio;
+          sy = (entry.height - sh) / 2;
+        }
+        ctx.drawImage(entry.source, sx, sy, sw, sh, left, top, cellWidth, cellHeight);
+      } else {
+        let dw = cellWidth;
+        let dh = cellHeight;
+        if (srcRatio > dstRatio) {
+          dh = cellWidth / srcRatio;
+        } else {
+          dw = cellHeight * srcRatio;
+        }
+        const dx = left + (cellWidth - dw) / 2;
+        const dy = top + (cellHeight - dh) / 2;
+        ctx.drawImage(entry.source, 0, 0, entry.width, entry.height, dx, dy, dw, dh);
+      }
+
+      if (showIndexBadge) {
+        const cellIndex = row * cols + col;
+        const badgeLabel = indexLabels ? (indexLabels[cellIndex] ?? "").trim() : String(cellIndex);
+        if (badgeLabel) {
+          drawCellIndexBadge(ctx, badgeLabel, left, top, cellWidth, cellHeight);
+        }
+      }
+    }
+  }
+}
+
+export async function estimateCollageSize(options: {
+  slots: Array<CollageSourceItem | null>;
+  rows: number;
+  cols: number;
+  dimensions: CollageDimensions;
+  fitMode: CollageFitMode;
+  background: CollageBackground;
+  showIndexBadge?: boolean;
+  indexLabels?: string[];
+  compression: CollageCompressionLevel;
+  targetSizeMb?: number;
+  signal?: AbortSignal;
+}): Promise<{ bytes: number; exact: boolean; targetAutoHint?: string }> {
+  const { slots, rows, cols, dimensions, fitMode, background, showIndexBadge = true, indexLabels, compression, targetSizeMb = 14, signal } = options;
+  const totalSlots = rows * cols;
+  const effectiveCompression: CollageCompressionLevel = compression === "targetSize" ? "losslessWebp" : compression;
+  const format = resolveCollageOutputFormat(effectiveCompression, background, targetSizeMb);
+  const scale = Math.min(1, estimateMaxEdge / Math.max(1, dimensions.width, dimensions.height));
+  const sampleWidth = Math.max(cols, Math.round(dimensions.width * scale));
+  const sampleHeight = Math.max(rows, Math.round(dimensions.height * scale));
+  const sampleGap = Math.round(dimensions.gap * scale);
+
+  const sources: Array<{ source: CanvasImageSource; width: number; height: number } | null> = Array.from({ length: totalSlots }, () => null);
+  for (let i = 0; i < totalSlots; i++) {
+    signal?.throwIfAborted();
+    const item = slots[i];
+    if (!item?.thumbUrl) continue;
+    try {
+      const img = await loadPreviewImage(item.thumbUrl, signal);
+      sources[i] = { source: img, width: img.naturalWidth || img.width, height: img.naturalHeight || img.height };
+    } catch {
+      signal?.throwIfAborted();
+    }
+  }
+  signal?.throwIfAborted();
+
+  const canvas = document.createElement("canvas");
+  try {
+    canvas.width = sampleWidth;
+    canvas.height = sampleHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("无法创建估算画布");
+    drawCollageSources(ctx, sources, {
+      width: sampleWidth,
+      height: sampleHeight,
+      gap: sampleGap,
+      rows,
+      cols,
+      fitMode,
+      background,
+      showIndexBadge,
+      indexLabels,
+    });
+    signal?.throwIfAborted();
+    const blob = await encodeCanvasBlob(canvas, format.mimeType, format.quality);
+    signal?.throwIfAborted();
+    const estimated = scale >= 0.999
+      ? blob.size
+      : Math.max(
+        blob.size,
+        Math.round(
+          blob.size * Math.pow(
+            (dimensions.width * dimensions.height) / Math.max(1, sampleWidth * sampleHeight),
+            format.mimeType === "image/png" || format.quality === 1 ? 0.94 : 0.86,
+          ),
+        ),
+      );
+
+    if (compression === "targetSize") {
+      const targetBytes = Math.max(1, Math.min(100, Math.round(targetSizeMb || 14))) * 1024 * 1024;
+      if (estimated <= targetBytes) {
+        return { bytes: estimated, exact: scale >= 0.999, targetAutoHint: "无损 WebP 即可满足" };
+      }
+      return { bytes: targetBytes, exact: false, targetAutoHint: `自动寻优最高画质，控制在 ≤ ${Math.round(targetSizeMb)} MB` };
+    }
+
+    return { bytes: estimated, exact: scale >= 0.999 };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+export async function renderCollageImage(options: {
   slots: Array<CollageSourceItem | null>;
   rows: number;
   cols: number;
@@ -231,9 +529,15 @@ export async function renderCollagePng(options: {
   background: CollageBackground;
   showIndexBadge?: boolean;
   indexLabels?: string[];
+  compression?: CollageCompressionLevel;
+  targetSizeMb?: number;
   signal?: AbortSignal;
-}): Promise<{ blob: Blob; width: number; height: number }> {
-  const { slots, rows, cols, ratioKey, fitMode, gap: baseGap, background, showIndexBadge = true, indexLabels, signal } = options;
+}): Promise<{ blob: Blob; width: number; height: number; mimeType: string; ext: string; qualityLabel: string }> {
+  const {
+    slots, rows, cols, ratioKey, fitMode, gap: baseGap, background,
+    showIndexBadge = true, indexLabels, compression = "losslessPng", targetSizeMb = 14, signal,
+  } = options;
+  const format = resolveCollageOutputFormat(compression, background, targetSizeMb);
   const totalSlots = rows * cols;
   const bitmaps: Array<ImageBitmap | null> = Array.from({ length: totalSlots }, () => null);
   const canvas = document.createElement("canvas");
@@ -259,75 +563,46 @@ export async function renderCollagePng(options: {
     canvas.height = dimensions.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("无法创建图片合成画布");
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
 
-    if (background !== "transparent") {
-      ctx.fillStyle = background === "white" ? "#ffffff" : "#000000";
-      ctx.fillRect(0, 0, dimensions.width, dimensions.height);
-    } else {
-      ctx.clearRect(0, 0, dimensions.width, dimensions.height);
-    }
-
-    const usableWidth = dimensions.width - dimensions.gap * (cols - 1);
-    const usableHeight = dimensions.height - dimensions.gap * (rows - 1);
-
-    for (let row = 0; row < rows; row++) {
-      const top = Math.floor((row * usableHeight) / rows) + row * dimensions.gap;
-      const bottom = Math.floor(((row + 1) * usableHeight) / rows) + row * dimensions.gap;
-      const cellHeight = Math.max(1, bottom - top);
-
-      for (let col = 0; col < cols; col++) {
-        const bitmap = bitmaps[row * cols + col];
-        if (!bitmap) continue;
-        const left = Math.floor((col * usableWidth) / cols) + col * dimensions.gap;
-        const right = Math.floor(((col + 1) * usableWidth) / cols) + col * dimensions.gap;
-        const cellWidth = Math.max(1, right - left);
-
-        const srcRatio = bitmap.width / bitmap.height;
-        const dstRatio = cellWidth / cellHeight;
-
-        if (fitMode === "cover") {
-          let sx = 0;
-          let sy = 0;
-          let sw = bitmap.width;
-          let sh = bitmap.height;
-          if (srcRatio > dstRatio) {
-            sw = bitmap.height * dstRatio;
-            sx = (bitmap.width - sw) / 2;
-          } else if (srcRatio < dstRatio) {
-            sh = bitmap.width / dstRatio;
-            sy = (bitmap.height - sh) / 2;
-          }
-          ctx.drawImage(bitmap, sx, sy, sw, sh, left, top, cellWidth, cellHeight);
-        } else {
-          let dw = cellWidth;
-          let dh = cellHeight;
-          if (srcRatio > dstRatio) {
-            dh = cellWidth / srcRatio;
-          } else {
-            dw = cellHeight * srcRatio;
-          }
-          const dx = left + (cellWidth - dw) / 2;
-          const dy = top + (cellHeight - dh) / 2;
-          ctx.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height, dx, dy, dw, dh);
-        }
-
-        if (showIndexBadge) {
-          const cellIndex = row * cols + col;
-          const badgeLabel = indexLabels ? (indexLabels[cellIndex] ?? "").trim() : String(cellIndex);
-          if (badgeLabel) {
-            drawCellIndexBadge(ctx, badgeLabel, left, top, cellWidth, cellHeight);
-          }
-        }
-      }
-    }
+    drawCollageSources(
+      ctx,
+      bitmaps.map(bitmap => bitmap ? { source: bitmap, width: bitmap.width, height: bitmap.height } : null),
+      {
+        width: dimensions.width,
+        height: dimensions.height,
+        gap: dimensions.gap,
+        rows,
+        cols,
+        fitMode,
+        background,
+        showIndexBadge,
+        indexLabels,
+      },
+    );
 
     signal?.throwIfAborted();
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(value => value ? resolve(value) : reject(new Error("合成 PNG 编码失败")), "image/png");
-    });
-    return { blob, width: dimensions.width, height: dimensions.height };
+    if (compression === "targetSize") {
+      const safeBytes = Math.max(1, Math.min(100, Number(targetSizeMb) || 14)) * 1024 * 1024;
+      const encoded = await encodeWebpToTargetSize(canvas, safeBytes, signal);
+      return {
+        blob: encoded.blob,
+        width: dimensions.width,
+        height: dimensions.height,
+        mimeType: "image/webp",
+        ext: "webp",
+        qualityLabel: encoded.qualityLabel,
+      };
+    }
+
+    const blob = await encodeCanvasBlob(canvas, format.mimeType, format.quality);
+    return {
+      blob,
+      width: dimensions.width,
+      height: dimensions.height,
+      mimeType: format.mimeType,
+      ext: format.ext,
+      qualityLabel: format.formatLabel,
+    };
   } finally {
     canvas.width = 0;
     canvas.height = 0;

@@ -166,6 +166,52 @@
             </button>
             <span v-else-if="showIndexBadge" class="badgeEditHint">点击左上角可修改</span>
           </div>
+          <div class="compressionSection">
+            <div class="compressionHeader">
+              <span class="rowLabel">输出压缩</span>
+              <span class="compressionMeta">{{ outputFormat.formatLabel }}</span>
+            </div>
+            <div class="chipGroup" role="group" aria-label="输出压缩程度">
+              <button
+                v-for="item in collageCompressionOptions"
+                :key="item.value"
+                type="button"
+                class="chipButton"
+                :class="{ active: compression === item.value }"
+                :aria-pressed="compression === item.value"
+                :title="item.hint"
+                :disabled="composing"
+                @click="compression = item.value">
+                {{ item.label }}
+              </button>
+            </div>
+            <div v-if="compression === 'targetSize'" class="targetSizeRow">
+              <span class="rowLabel">目标上限</span>
+              <div class="targetSizePresets" role="group" aria-label="常用目标体积上限">
+                <button
+                  v-for="mb in collageTargetSizePresets"
+                  :key="mb"
+                  type="button"
+                  class="miniChipButton"
+                  :class="{ active: targetSizeMb === mb }"
+                  :disabled="composing"
+                  @click="targetSizeMb = mb">
+                  {{ mb }}M
+                </button>
+              </div>
+              <el-input-number
+                v-model="targetSizeMb"
+                class="targetSizeInput"
+                size="small"
+                :min="1"
+                :max="100"
+                :precision="0"
+                :disabled="composing"
+                controlsPosition="right"
+                aria-label="自定义目标体积上限（MB）" />
+              <span class="unitText">MB</span>
+            </div>
+          </div>
         </section>
 
         <section class="controlBlock sourceSection">
@@ -340,7 +386,16 @@
       <div class="dialogFooter">
         <div class="qualitySummary" aria-live="polite">
           <span class="resolutionText">
-            预计输出：<strong>{{ estimatedDimensions.width }} × {{ estimatedDimensions.height }} px</strong> · 无损 PNG
+            预计输出：<strong>{{ estimatedDimensions.width }} × {{ estimatedDimensions.height }} px</strong> · {{ outputFormat.formatLabel }}
+          </span>
+          <span v-if="filledCount > 0" class="sizeBadge">
+            <template v-if="estimatingSize">正在估算大小…</template>
+            <template v-else-if="estimatedTargetHint">
+              {{ estimatedTargetHint }}
+            </template>
+            <template v-else-if="estimatedBytes !== null">
+              预计{{ estimatedSizeExact ? "" : "约 " }}<strong>{{ formatFileSize(estimatedBytes) }}</strong>
+            </template>
           </span>
           <span v-if="estimatedDimensions.capped" class="capHint">（已按 8K 安全上限等比保留最高画质）</span>
         </div>
@@ -387,12 +442,18 @@ import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import quickStudioPicker from "@/pages/home/pages/quickStudio/quickStudioPicker.vue";
 import type { QuickHistoryItem } from "@/pages/home/pages/quickStudio/quickStudioStore";
 import {
+  collageCompressionOptions,
   collageGapOptions,
   collageLayoutPresets,
   collageRatioOptions,
+  collageTargetSizePresets,
   computeCollageDimensions,
-  renderCollagePng,
+  estimateCollageSize,
+  formatFileSize,
+  renderCollageImage,
+  resolveCollageOutputFormat,
   type CollageBackground,
+  type CollageCompressionLevel,
   type CollageFitMode,
   type CollageLayoutPreset,
   type CollageSourceItem,
@@ -400,7 +461,7 @@ import {
 
 const props = defineProps<{
   canvasImages: CollageSourceItem[];
-  createNode: (payload: { blob: Blob; label: string; width: number; height: number }) => Promise<void>;
+  createNode: (payload: { blob: Blob; label: string; width: number; height: number; mimeType: string; ext: string; qualityLabel: string }) => Promise<void>;
 }>();
 
 const visible = defineModel<boolean>({ required: true });
@@ -417,6 +478,8 @@ const ratioKey = ref("16:9");
 const fitMode = ref<CollageFitMode>("cover");
 const gap = ref(0);
 const background = ref<CollageBackground>("black");
+const compression = ref<CollageCompressionLevel>("losslessWebp");
+const targetSizeMb = ref(14);
 const showIndexBadge = ref(true);
 const slots = ref<Array<CollageSourceItem | null>>([null, null, null, null]);
 const slotLabels = ref<string[]>(["0", "1", "2", "3"]);
@@ -428,9 +491,15 @@ const quickPickerVisible = ref(false);
 const localInputRef = ref<HTMLInputElement>();
 const composing = ref(false);
 const sizeCache = ref<Record<string, { width: number; height: number }>>({});
+const estimatedBytes = ref<number | null>(null);
+const estimatedSizeExact = ref(false);
+const estimatedTargetHint = ref("");
+const estimatingSize = ref(false);
 const localObjectUrls = new Set<string>();
 let composeController: AbortController | undefined;
 let probeController: AbortController | undefined;
+let estimateController: AbortController | undefined;
+let estimateTimer: ReturnType<typeof setTimeout> | undefined;
 
 const totalSlots = computed(() => Math.max(1, rows.value) * Math.max(1, cols.value));
 const filledCount = computed(() => slots.value.filter(Boolean).length);
@@ -438,6 +507,7 @@ const isFull = computed(() => filledCount.value === totalSlots.value && totalSlo
 const canCompose = computed(() => isFull.value && !composing.value);
 
 const ratioLabel = computed(() => collageRatioOptions.find(item => item.value === ratioKey.value)?.label ?? ratioKey.value);
+const outputFormat = computed(() => resolveCollageOutputFormat(compression.value, background.value, targetSizeMb.value));
 
 const resolvedSlotSizes = computed(() =>
   slots.value.map(item => {
@@ -549,8 +619,80 @@ watch(visible, opened => {
   } else {
     composeController?.abort();
     probeController?.abort();
+    cancelSizeEstimate();
   }
 });
+
+function cancelSizeEstimate() {
+  clearTimeout(estimateTimer);
+  estimateTimer = undefined;
+  estimateController?.abort();
+  estimateController = undefined;
+  estimatingSize.value = false;
+}
+
+function scheduleSizeEstimate() {
+  cancelSizeEstimate();
+  if (!visible.value || filledCount.value === 0) {
+    estimatedBytes.value = null;
+    estimatedSizeExact.value = false;
+    estimatedTargetHint.value = "";
+    return;
+  }
+  estimatingSize.value = true;
+  estimateTimer = setTimeout(() => {
+    const controller = estimateController = new AbortController();
+    void estimateCollageSize({
+      slots: [...slots.value],
+      rows: rows.value,
+      cols: cols.value,
+      dimensions: estimatedDimensions.value,
+      fitMode: fitMode.value,
+      background: background.value,
+      showIndexBadge: showIndexBadge.value,
+      indexLabels: [...slotLabels.value],
+      compression: compression.value,
+      targetSizeMb: targetSizeMb.value,
+      signal: controller.signal,
+    }).then(result => {
+      if (controller.signal.aborted) return;
+      estimatedBytes.value = result.bytes;
+      estimatedSizeExact.value = result.exact;
+      estimatedTargetHint.value = result.targetAutoHint ?? "";
+    }).catch(() => {
+      if (!controller.signal.aborted) {
+        estimatedBytes.value = null;
+        estimatedSizeExact.value = false;
+        estimatedTargetHint.value = "";
+      }
+    }).finally(() => {
+      if (estimateController === controller) {
+        estimateController = undefined;
+        estimatingSize.value = false;
+      }
+    });
+  }, 180);
+}
+
+watch(
+  [
+    visible,
+    slots,
+    rows,
+    cols,
+    ratioKey,
+    fitMode,
+    gap,
+    background,
+    showIndexBadge,
+    slotLabels,
+    compression,
+    targetSizeMb,
+    estimatedDimensions,
+  ],
+  scheduleSizeEstimate,
+  { deep: true },
+);
 
 watch(() => props.canvasImages, list => {
   if (visible.value && list.length) void probeSourceSizes(list);
@@ -741,7 +883,7 @@ async function composeCollage() {
   composing.value = true;
   const controller = composeController = new AbortController();
   try {
-    const { blob, width, height } = await renderCollagePng({
+    const { blob, width, height, mimeType, ext, qualityLabel } = await renderCollageImage({
       slots: slots.value,
       rows: rows.value,
       cols: cols.value,
@@ -751,6 +893,8 @@ async function composeCollage() {
       background: background.value,
       showIndexBadge: showIndexBadge.value,
       indexLabels: slotLabels.value,
+      compression: compression.value,
+      targetSizeMb: targetSizeMb.value,
       signal: controller.signal,
     });
     controller.signal.throwIfAborted();
@@ -760,6 +904,9 @@ async function composeCollage() {
       label: `图片合成 · ${labelSuffix}`,
       width,
       height,
+      mimeType,
+      ext,
+      qualityLabel,
     });
     visible.value = false;
   } catch (error) {
@@ -780,6 +927,7 @@ function revokeLocalUrls() {
 function resetState() {
   composeController?.abort();
   probeController?.abort();
+  cancelSizeEstimate();
   revokeLocalUrls();
   slots.value = Array.from({ length: totalSlots.value }, () => null);
   slotLabels.value = Array.from({ length: totalSlots.value }, (_, index) => String(index));
@@ -788,11 +936,15 @@ function resetState() {
   dragSourceIndex.value = null;
   dragOverIndex.value = null;
   quickPickerVisible.value = false;
+  estimatedBytes.value = null;
+  estimatedSizeExact.value = false;
+  estimatedTargetHint.value = "";
 }
 
 onBeforeUnmount(() => {
   composeController?.abort();
   probeController?.abort();
+  cancelSizeEstimate();
   revokeLocalUrls();
 });
 </script>
@@ -1021,6 +1173,82 @@ onBeforeUnmount(() => {
           &:disabled {
             opacity: 0.5;
             cursor: not-allowed;
+          }
+        }
+      }
+
+      .compressionSection {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 2px;
+
+        .compressionHeader {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+
+          .rowLabel {
+            font-size: 12px;
+            color: var(--el-text-color-secondary);
+          }
+
+          .compressionMeta {
+            font-size: 11px;
+            color: var(--el-text-color-placeholder);
+          }
+        }
+
+        .targetSizeRow {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+          margin-top: 2px;
+
+          .rowLabel,
+          .unitText {
+            font-size: 12px;
+            color: var(--el-text-color-secondary);
+          }
+
+          .targetSizePresets {
+            display: inline-flex;
+            gap: 4px;
+
+            .miniChipButton {
+              height: 24px;
+              padding: 0 7px;
+              border: 1px solid var(--el-border-color-lighter);
+              border-radius: 6px;
+              background: var(--el-fill-color-lighter);
+              color: var(--el-text-color-regular);
+              font-size: 11px;
+              cursor: pointer;
+              font-variant-numeric: tabular-nums;
+              transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+
+              &:hover:not(:disabled) {
+                border-color: var(--el-color-primary-light-5);
+              }
+
+              &.active {
+                border-color: var(--el-color-primary);
+                background: var(--el-color-primary-light-9);
+                color: var(--el-color-primary);
+                font-weight: 600;
+              }
+
+              &:disabled {
+                opacity: 0.5;
+                cursor: not-allowed;
+              }
+            }
+          }
+
+          .targetSizeInput {
+            width: 74px;
           }
         }
       }
@@ -1468,6 +1696,18 @@ onBeforeUnmount(() => {
 
       strong {
         color: var(--el-text-color-primary);
+      }
+    }
+
+    .sizeBadge {
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--el-color-primary-light-9);
+      color: var(--el-color-primary);
+      font-variant-numeric: tabular-nums;
+
+      strong {
+        font-weight: 600;
       }
     }
 

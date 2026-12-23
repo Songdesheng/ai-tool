@@ -221,7 +221,7 @@ import canvasViewportHint from "./components/canvasViewportHint.vue";
 import assetLibrary from "./components/assetLibrary.vue";
 import quickStudioPicker from "@/pages/home/pages/quickStudio/quickStudioPicker.vue";
 import imageCollageDialog from "./components/imageCollageDialog.vue";
-import type { CollageSourceItem } from "./imageCollage";
+import { formatFileSize, type CollageSourceItem } from "./imageCollage";
 import audioMergeDialog from "./components/audioMergeDialog.vue";
 import { formatAudioDuration, type AudioMergeSourceItem } from "./audioMerge";
 import { uploadNodeFile } from "@toonflow/nodes-scaffold/workspaceFiles";
@@ -1059,7 +1059,7 @@ function openImageCollage(position: { x: number; y: number }) {
   imageCollageVisible.value = true;
 }
 
-async function createCollageNode(payload: { blob: Blob; label: string; width: number; height: number }) {
+async function createCollageNode(payload: { blob: Blob; label: string; width: number; height: number; mimeType: string; ext: string; qualityLabel: string }) {
   const directory = project.value?.directory;
   if (!directory || !canvasId.value) throw new Error("当前画布不可用，请重新打开画布");
   if (!availableNodes.value.some(node => node.type === "remote-imageNode")) {
@@ -1070,7 +1070,9 @@ async function createCollageNode(payload: { blob: Blob; label: string; width: nu
   let uploadedPath: string | undefined;
   try {
     await canvasHistory.batch(async () => {
-      const file = new File([payload.blob], "collage.png", { type: "image/png" });
+      const mimeType = payload.mimeType || "image/png";
+      const ext = payload.ext || "png";
+      const file = new File([payload.blob], `collage.${ext}`, { type: mimeType });
       uploadedPath = await uploadNodeFile(files, id, file);
       flow.addNodes({
         id,
@@ -1078,7 +1080,7 @@ async function createCollageNode(payload: { blob: Blob; label: string; width: nu
         position: { ...imageCollagePosition },
         data: {
           label: payload.label,
-          outputs: { image: { dataType: "IMAGE", value: { url: uploadedPath, mimeType: "image/png" } } },
+          outputs: { image: { dataType: "IMAGE", value: { url: uploadedPath, mimeType } } },
         },
       });
       flow.removeSelectedElements();
@@ -1086,7 +1088,7 @@ async function createCollageNode(payload: { blob: Blob; label: string; width: nu
       const created = flow.findNode(id);
       if (created) flow.addSelectedNodes([created]);
     });
-    ElMessage.success(`已合成并生成图片节点（${payload.width} × ${payload.height} px）`);
+    ElMessage.success(`已合成并生成图片节点（${payload.width} × ${payload.height} px · ${payload.qualityLabel} · ${formatFileSize(payload.blob.size)}）`);
   } catch (error) {
     if (uploadedPath) await files.remove(uploadedPath).catch(() => {});
     throw error;
