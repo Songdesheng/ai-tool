@@ -134,12 +134,13 @@ import {
   IconLayoutDashboard,
 } from "@tabler/icons-vue";
 
-const { remoteNodes = [], target, disabled = false, pasteNode, uploadFiles, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, canCopyAssets, batchHistory } = defineProps<{
+const { remoteNodes = [], target, disabled = false, pasteNode, uploadFiles, composeImages, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, canCopyAssets, batchHistory } = defineProps<{
   target?: WorkspaceTarget;
   remoteNodes?: { type: string; label: string }[];
   disabled?: boolean;
   pasteNode?: (position: { x: number; y: number }) => Promise<boolean>;
   uploadFiles?: (position: { x: number; y: number }) => void;
+  composeImages?: (position: { x: number; y: number }) => void;
   saveSelection?: (nodes: GraphNode[]) => void;
   canUndo?: boolean;
   canRedo?: boolean;
@@ -224,9 +225,20 @@ const menuItems = computed(() => filterNodeMenu(
 ));
 
 const nodeIcons = computed(() => new Map(filteredNodes.value.map(node => [node.type, node.icon])));
-const creationMenu = computed<CascadeMenuItem[]>(() => [...menuItems.value, {
-  id: "upload", label: translate("上传"), type: "upload", icon: IconUpload, disabled: !uploadFiles, divided: true,
-}]);
+const creationMenu = computed<CascadeMenuItem[]>(() => [
+  ...menuItems.value,
+  ...(!pendingHandle.value && !pendingGroup.value.length
+    ? [{ id: "imageCollage", label: "图片合成", type: "imageCollage", icon: IconLayoutGrid, disabled: !composeImages, divided: true }]
+    : []),
+  {
+    id: "upload",
+    label: translate("上传"),
+    type: "upload",
+    icon: IconUpload,
+    disabled: !uploadFiles,
+    divided: !!pendingHandle.value || !!pendingGroup.value.length,
+  },
+]);
 
 async function onMenuVisibleChange(visible: boolean) {
   menuVisible.value = visible;
@@ -350,6 +362,11 @@ async function handleCommand(command: unknown) {
     if (command === "duplicateSelection") emit("duplicateSelection");
     else if (command === "copySelectionAssets") emit("copySelectionAssets");
     else emit("copySelection");
+    return;
+  }
+  if (command === "imageCollage") {
+    menu.value?.handleClose();
+    composeImages?.({ ...nodePosition });
     return;
   }
   if (command === "upload") {

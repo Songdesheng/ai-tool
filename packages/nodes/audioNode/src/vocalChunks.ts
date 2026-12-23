@@ -41,8 +41,13 @@ async function predictVocals(run: LocalModelClient["run"], signal: AbortSignal, 
   const voice = standaloneIspec({ leftReal: channel(0), leftImag: channel(1), rightReal: channel(2), rightImag: channel(3) }, windowSamples);
   const vocals = new Float32Array(Math.min(source.length, current.length + next.length));
   for (let i = 0; i < vocals.length / 2; i++) {
-    vocals[i * 2] = voice.left[i]! + time[6 * windowSamples + i]!;
-    vocals[i * 2 + 1] = voice.right[i]! + time[7 * windowSamples + i]!;
+    const leftSample = voice.left[i]! + time[6 * windowSamples + i]!;
+    const rightSample = voice.right[i]! + time[7 * windowSamples + i]!;
+    if (!Number.isFinite(leftSample) || !Number.isFinite(rightSample)) {
+      throw new Error("人声分离模型输出包含无效采样，请改用 CPU 或检查本地模型运行环境");
+    }
+    vocals[i * 2] = leftSample;
+    vocals[i * 2 + 1] = rightSample;
   }
   return vocals;
 }

@@ -100,6 +100,7 @@
         :disabled="!active || settingsVisible || !project?.directory || !canvasReady"
         :pasteNode="pasteClipboardNode"
         :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
+        :composeImages="canvasId && project?.directory && availableNodes.some(item => item.type === 'remote-imageNode') ? openImageCollage : undefined"
         :saveSelection="publicWeb ? undefined : saveSelectionToAssets"
         :canUndo="canUndo"
         :canRedo="canRedo"
@@ -142,6 +143,10 @@
         @confirm="confirmQuickStudioPick"
         @cancel="finishQuickStudioSelection()" />
     </el-dialog>
+    <imageCollageDialog
+      v-model="imageCollageVisible"
+      :canvasImages="collageCanvasImages"
+      :createNode="createCollageNode" />
     <teleport to="body">
       <el-button
         v-if="edgeDisconnect && findEdge(edgeDisconnect.id)"
@@ -210,6 +215,9 @@ import canvasEmpty from "./components/canvasEmpty.vue";
 import canvasViewportHint from "./components/canvasViewportHint.vue";
 import assetLibrary from "./components/assetLibrary.vue";
 import quickStudioPicker from "@/pages/home/pages/quickStudio/quickStudioPicker.vue";
+import imageCollageDialog from "./components/imageCollageDialog.vue";
+import type { CollageSourceItem } from "./imageCollage";
+import { uploadNodeFile } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { QuickHistoryItem, QuickMediaType } from "@/pages/home/pages/quickStudio/quickStudioStore";
 import groupNode from "./components/groupNode.vue";
 import selectionToolbar from "./components/selectionToolbar.vue";
@@ -1001,6 +1009,78 @@ function selectFiles(position: { x: number; y: number }) {
     }
   };
   input.click();
+}
+
+const imageCollageVisible = ref(false);
+let imageCollagePosition: XYPosition = { x: 0, y: 0 };
+
+watch(() => [project.value?.directory, canvasId.value], () => {
+  imageCollageVisible.value = false;
+});
+
+const collageCanvasImages = computed<CollageSourceItem[]>(() => {
+  const directory = project.value?.directory;
+  if (!imageCollageVisible.value || !directory) return [];
+  const files = useWorkspaceFiles(directory);
+  const items: CollageSourceItem[] = [];
+  for (const node of flow.getNodes.value) {
+    if (node.hidden) continue;
+    for (const { output } of getAssetOutputs(node.data ?? {})) {
+      if (output.dataType !== "IMAGE" || typeof output.value !== "object" || !output.value.url) continue;
+      const path = output.value.url;
+      items.push({
+        id: `canvas:${node.id}:${path}`,
+        source: "canvas",
+        name: String(node.data?.label || path.split("/").pop() || "画布图片"),
+        thumbUrl: files.thumbnailUrl(path, 512),
+        directory,
+        path,
+        mimeType: output.value.mimeType || "image/png",
+        nodeId: node.id,
+      });
+    }
+  }
+  return items;
+});
+
+function openImageCollage(position: { x: number; y: number }) {
+  if (!props.active || props.settingsVisible || !canvasId.value || !project.value?.directory) return;
+  imageCollagePosition = { ...position };
+  imageCollageVisible.value = true;
+}
+
+async function createCollageNode(payload: { blob: Blob; label: string; width: number; height: number }) {
+  const directory = project.value?.directory;
+  if (!directory || !canvasId.value) throw new Error("当前画布不可用，请重新打开画布");
+  if (!availableNodes.value.some(node => node.type === "remote-imageNode")) {
+    throw new Error("请先启用图片节点插件");
+  }
+  const files = useWorkspaceFiles(directory);
+  const id = crypto.randomUUID();
+  let uploadedPath: string | undefined;
+  try {
+    await canvasHistory.batch(async () => {
+      const file = new File([payload.blob], "collage.png", { type: "image/png" });
+      uploadedPath = await uploadNodeFile(files, id, file);
+      flow.addNodes({
+        id,
+        type: "remote-imageNode",
+        position: { ...imageCollagePosition },
+        data: {
+          label: payload.label,
+          outputs: { image: { dataType: "IMAGE", value: { url: uploadedPath, mimeType: "image/png" } } },
+        },
+      });
+      flow.removeSelectedElements();
+      flow.nodesSelectionActive.value = false;
+      const created = flow.findNode(id);
+      if (created) flow.addSelectedNodes([created]);
+    });
+    ElMessage.success(`已合成并生成图片节点（${payload.width} × ${payload.height} px）`);
+  } catch (error) {
+    if (uploadedPath) await files.remove(uploadedPath).catch(() => {});
+    throw error;
+  }
 }
 
 function movePointer(event: PointerEvent) {

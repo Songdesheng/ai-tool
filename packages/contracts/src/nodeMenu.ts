@@ -64,11 +64,22 @@ export function resolveNodeMenu(saved: NodeMenuItem[], nodes: { type: string; la
     }
   }
   updateLabels(items);
-  // 默认顺序：文本、图片、视频、音频在前，白模预演在最后，其余按类型名排列。
-  const order: Record<string, number> = { "remote-textNode": 0, "remote-imageNode": 1, "remote-videoNode": 2, "remote-audioNode": 3, "remote-trumanMap": 5 };
+  // 默认顺序：图片生成、视频生成、音频生成、角色卡、文本、白模预演在前，其余按类型名排列。
+  const order: Record<string, number> = {
+    "remote-imageGenerationNode": 0,
+    "remote-videoGenerationNode": 1,
+    "remote-audioGenerationNode": 2,
+    "remote-characterNode": 3,
+    "remote-textNode": 4,
+    "remote-trumanMap": 5,
+    "remote-imageNode": 6,
+    "remote-videoNode": 7,
+    "remote-audioNode": 8,
+    "remote-frameAnalysisNode": 9,
+  };
   // 图片、视频、音频节点，以及主要从视频节点工具栏创建的逐帧拉片，默认不进添加菜单；已保存的菜单配置仍以用户设置为准。
   const hiddenByDefault = new Set(["remote-imageNode", "remote-videoNode", "remote-audioNode", "remote-frameAnalysisNode"]);
-  for (const node of [...nodes].sort((left, right) => (order[left.type] ?? 4) - (order[right.type] ?? 4) || left.type.localeCompare(right.type))) {
+  for (const node of [...nodes].sort((left, right) => (order[left.type] ?? 10) - (order[right.type] ?? 10) || left.type.localeCompare(right.type))) {
     if (existing.has(node.type)) continue;
     existing.add(node.type);
     items.push({ id: `node:${node.type}`, type: node.type, label: node.label, hidden: hiddenByDefault.has(node.type) });
