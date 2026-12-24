@@ -1072,9 +1072,14 @@ function applyDefaultsForSelectedModel(preferGlobalDefaults = false) {
     if (videoResolutionOptions.value.length) {
       videoResolution.value = videoResolutionOptions.value.includes(wantedRes) ? wantedRes : videoResolutionOptions.value[0]!;
     }
-    const wantedDur = preferGlobalDefaults && defaultModels.value.videoDuration !== null ? defaultModels.value.videoDuration : videoDuration.value;
+    const configuredDuration = defaultModels.value.videoDuration;
     if (videoDurationOptions.value.length) {
-      videoDuration.value = videoDurationOptions.value.includes(wantedDur) ? wantedDur : videoDurationOptions.value[0]!;
+      if (configuredDuration === "max") {
+        videoDuration.value = videoDurationOptions.value[videoDurationOptions.value.length - 1]!;
+      } else {
+        const wantedDur = preferGlobalDefaults && typeof configuredDuration === "number" ? configuredDuration : videoDuration.value;
+        videoDuration.value = videoDurationOptions.value.includes(wantedDur) ? wantedDur : videoDurationOptions.value[0]!;
+      }
     }
     const wantedRatio = preferGlobalDefaults && defaultModels.value.videoRatio ? defaultModels.value.videoRatio : ratio.value;
     if (videoRatioOptions.value.length) {
@@ -1104,8 +1109,12 @@ function applyPreset(preset: PromptPreset) {
 
 watch(videoResolution, () => {
   if (props.mediaType !== "video") return;
-  if (videoDurationOptions.value.length && !videoDurationOptions.value.includes(videoDuration.value)) {
-    videoDuration.value = videoDurationOptions.value[0]!;
+  if (videoDurationOptions.value.length) {
+    if (defaultModels.value.videoDuration === "max") {
+      videoDuration.value = videoDurationOptions.value[videoDurationOptions.value.length - 1]!;
+    } else if (!videoDurationOptions.value.includes(videoDuration.value)) {
+      videoDuration.value = videoDurationOptions.value[0]!;
+    }
   }
   if (videoRatioOptions.value.length && !videoRatioOptions.value.includes(ratio.value)) {
     ratio.value = videoRatioOptions.value[0]!;

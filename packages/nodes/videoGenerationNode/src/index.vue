@@ -548,6 +548,10 @@ const selectedModel = useNodeModelSelection(models, computed({ get: () => data.v
 const ratioOptions = computed(() => getVideoRatios(selectedModel.value?.durationResolutionMap, data.value.duration, data.value.resolution));
 useModelForm(data, selectedModel);
 const modelMemory = useModelMemory("video", data, ["duration", "resolution", "ratio", "generateAudio"]);
+const preferMaxVideoDuration = inject<(() => boolean) | undefined>("preferMaxVideoDuration", undefined);
+function pickDefaultDuration(durations: number[]) {
+  return preferMaxVideoDuration?.() ? durations[durations.length - 1] : durations[0];
+}
 const selectedMode = computed(() => selectedModel.value?.mode?.find((item) => JSON.stringify(item) === data.value.mode) as NodeVideoRequest["mode"]);
 const frameMode = computed(() => ["startEndRequired", "endFrameOptional", "startFrameOptional"].includes(String(selectedMode.value)));
 const mediaCounts = computed(() => ({
@@ -629,7 +633,7 @@ watch([selectedModel, () => data.value.duration, () => data.value.resolution, ()
   const durations = getDurations(choice);
   // 重拍的时长跟随当前片段，只用来筛选可选的分辨率和比例。
   if (data.value.retake) data.value.duration = requestDuration(clipLength.value, choice) ?? durations[0];
-  else if (!durations.includes(data.value.duration!)) data.value.duration = durations[0];
+  else if (!durations.includes(data.value.duration!)) data.value.duration = pickDefaultDuration(durations);
   const { resolution, ratio } = getOutputSettings(choice, data.value.duration);
   data.value.resolution = resolution;
   data.value.ratio = ratio;
@@ -915,7 +919,13 @@ function loadModels() {
     });
     modelsLoaded.value = true;
     // ACT: 只给空配置选默认模型（优先上次手动选择的模型和参数），保留暂时不可用的旧选择及其参数。
-    if (!data.value.model || (!platform && data.value.retake && !findNodeModel(models.value, data.value.model))) modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
+    if (!data.value.model || (!platform && data.value.retake && !findNodeModel(models.value, data.value.model))) {
+      modelMemory.apply(models.value, modelGroups.value[0]?.models[0]);
+      if (!data.value.retake && preferMaxVideoDuration?.() && selectedModel.value) {
+        const durations = getDurations(selectedModel.value);
+        if (durations.length) data.value.duration = durations[durations.length - 1];
+      }
+    }
   }).finally(() => {
     modelsLoading.value = false;
     modelsRequest = undefined;
@@ -925,6 +935,11 @@ function loadModels() {
 
 function selectModel(value: string) {
   data.value.model = value;
+  if (!data.value.retake && preferMaxVideoDuration?.()) {
+    const choice = findNodeModel(models.value, value);
+    const durations = choice ? getDurations(choice) : [];
+    if (durations.length) data.value.duration = durations[durations.length - 1];
+  }
   rememberSettings();
 }
 

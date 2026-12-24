@@ -52,8 +52,8 @@
           </div>
         </div>
 
-        <div v-if="row.key === 'video' && selectedVideoModel && (videoResolutions.length || videoDurations.length || videoRatios.length)" class="subParamsBar">
-          <div v-if="videoRatios.length" class="subParamItem">
+        <div v-if="row.key === 'video' && (selectedVideoModel ? (videoResolutions.length || videoDurations.length || videoRatios.length) : true)" class="subParamsBar">
+          <div v-if="selectedVideoModel && videoRatios.length" class="subParamItem">
             <span class="subParamLabel">默认比例</span>
             <el-select
               class="subParamSelect"
@@ -65,7 +65,7 @@
               <el-option v-for="ratio in videoRatios" :key="ratio" :label="ratio" :value="ratio" />
             </el-select>
           </div>
-          <div v-if="videoResolutions.length" class="subParamItem">
+          <div v-if="selectedVideoModel && videoResolutions.length" class="subParamItem">
             <span class="subParamLabel">默认清晰度</span>
             <el-select
               class="subParamSelect"
@@ -77,7 +77,7 @@
               <el-option v-for="res in videoResolutions" :key="res" :label="res" :value="res" />
             </el-select>
           </div>
-          <div v-if="videoDurations.length" class="subParamItem">
+          <div v-if="!selectedVideoModel || videoDurations.length" class="subParamItem">
             <span class="subParamLabel">默认秒数</span>
             <el-select
               class="subParamSelect"
@@ -86,7 +86,8 @@
               clearable
               filterable
               placeholder="跟随模型默认"
-              @update:modelValue="(value: number | undefined) => updateDefaultModels({ videoDuration: typeof value === 'number' ? value : null })">
+              @update:modelValue="(value: number | 'max' | undefined) => updateDefaultModels({ videoDuration: value === 'max' ? 'max' : typeof value === 'number' ? value : null })">
+              <el-option label="最高秒数（自动选最大）" value="max" />
               <el-option v-for="sec in videoDurations" :key="sec" :label="`${sec} 秒`" :value="sec" />
             </el-select>
           </div>
@@ -258,8 +259,11 @@ function handleModelChange(key: ModelFieldKey, value: string) {
   const nextResolutions = getVideoResolutions(nextModel);
   const nextResolution = nextResolutions.includes(defaultModels.value.videoResolution) ? defaultModels.value.videoResolution : "";
   const nextDurations = getVideoDurations(nextModel, nextResolution || undefined);
-  const nextDuration = defaultModels.value.videoDuration !== null && nextDurations.includes(defaultModels.value.videoDuration)
-    ? defaultModels.value.videoDuration : null;
+  const currentDuration = defaultModels.value.videoDuration;
+  const nextDuration = currentDuration === "max"
+    ? "max"
+    : currentDuration !== null && nextDurations.includes(currentDuration)
+      ? currentDuration : null;
   const nextRatios = getVideoRatios(nextModel, nextResolution || undefined);
   const nextRatio = nextRatios.includes(defaultModels.value.videoRatio) ? defaultModels.value.videoRatio : "";
   updateDefaultModels({ video: value, videoResolution: nextResolution, videoDuration: nextDuration, videoRatio: nextRatio });
@@ -267,8 +271,11 @@ function handleModelChange(key: ModelFieldKey, value: string) {
 
 function handleVideoResolutionChange(resolution: string) {
   const nextDurations = getVideoDurations(selectedVideoModel.value, resolution || undefined);
-  const nextDuration = defaultModels.value.videoDuration !== null && nextDurations.includes(defaultModels.value.videoDuration)
-    ? defaultModels.value.videoDuration : null;
+  const currentDuration = defaultModels.value.videoDuration;
+  const nextDuration = currentDuration === "max"
+    ? "max"
+    : currentDuration !== null && nextDurations.includes(currentDuration)
+      ? currentDuration : null;
   const nextRatios = getVideoRatios(selectedVideoModel.value, resolution || undefined);
   const nextRatio = nextRatios.includes(defaultModels.value.videoRatio) ? defaultModels.value.videoRatio : "";
   updateDefaultModels({ videoResolution: resolution, videoDuration: nextDuration, videoRatio: nextRatio });

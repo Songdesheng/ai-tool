@@ -2155,7 +2155,7 @@ provide("nodeModelMemory", {
       if (type === "video") {
         const result: Record<string, unknown> = { model: configured };
         if (defaultModels.value.videoResolution) result.resolution = defaultModels.value.videoResolution;
-        if (defaultModels.value.videoDuration !== null) result.duration = defaultModels.value.videoDuration;
+        if (typeof defaultModels.value.videoDuration === "number") result.duration = defaultModels.value.videoDuration;
         if (defaultModels.value.videoRatio) result.ratio = defaultModels.value.videoRatio;
         return result;
       }
@@ -2168,6 +2168,7 @@ provide("nodeModelMemory", {
     if (JSON.stringify(memory[type]) !== JSON.stringify(value)) settingsStorage.setItem("toonflow.nodeModels", JSON.stringify({ ...memory, [type]: value }));
   },
 });
+provide("preferMaxVideoDuration", () => defaultModels.value.videoDuration === "max");
 provide("workspaceFiles", () => {
   const directory = project.value?.directory;
   if (!directory) throw new Error("请先选择工作目录");

@@ -110,13 +110,15 @@ export function updateGeneralSettings(patch: Omit<Partial<typeof generalSettings
   settings.value = { ...settings.value, general: { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), ...patch } };
 }
 
+export type DefaultVideoDuration = number | "max" | null;
+
 export type DefaultModels = {
   text: string;
   image: string;
   imageRatio: string;
   video: string;
   videoResolution: string;
-  videoDuration: number | null;
+  videoDuration: DefaultVideoDuration;
   videoRatio: string;
   audio: string;
 };
@@ -130,7 +132,9 @@ export const defaultModels = computed<DefaultModels>(() => {
     imageRatio: typeof record.imageRatio === "string" ? record.imageRatio : "",
     video: typeof record.video === "string" ? record.video : "",
     videoResolution: typeof record.videoResolution === "string" ? record.videoResolution : "",
-    videoDuration: typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : null,
+    videoDuration: rawDuration === "max"
+      ? "max"
+      : typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : null,
     videoRatio: typeof record.videoRatio === "string" ? record.videoRatio : "",
     audio: typeof record.audio === "string" ? record.audio : "",
   };
