@@ -2,6 +2,7 @@
   <nodeSkeleton
     v-bind="nodeProps"
     class="characterSkeleton"
+    :style="cardStyle"
     :titleDetail="resolution"
     :processing="running ? (stageText || true) : uploading"
     v-model:bottomVisible="node.selected"
@@ -31,13 +32,14 @@
       <input ref="imageInput" type="file" accept="image/*" hidden :disabled="generating || deleting || uploading" @change="handleImageUpload" />
       <input ref="audioInput" type="file" accept="audio/*" hidden :disabled="generating || deleting || uploading" @change="handleAudioUpload" />
 
-      <div class="previewStage" :style="previewStageStyle">
-        <mediaNodePreview v-if="previewUrl" :src="previewUrl" class="imagePreview" @size="rememberSize">
+      <div class="previewStage" :class="{ isEmpty: !previewUrl }" :style="previewStageStyle">
+        <mediaNodePreview v-if="previewUrl" :src="previewUrl" class="imagePreview" @size="rememberLookSize">
           <img
             class="characterImage"
             :src="previewUrl"
             :alt="activeLook?.name || '角色形象'"
             draggable="false"
+            @load="handleImageLoad"
             @dblclick.stop="previewVisible = true" />
         </mediaNodePreview>
         <div v-else class="emptyStage">
@@ -313,7 +315,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { computed, inject, nextTick, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElImageViewer, ElMessage, ElOption, ElOptionGroup, ElPopover } from "element-plus";
 import {
   IconArrowUp,
@@ -459,22 +461,101 @@ const modelGroups = computed(() => groupNodeModels(models.value));
 const previewUrl = files.useFileUrl(activeImage, error => showNodeError(error, "角色图片读取失败"));
 const voiceUrl = files.useFileUrl(() => data.value.voice, error => showNodeError(error, "角色音色读取失败"));
 const { resolution, aspect: imageAspect, remember: rememberSize } = useMediaSize(activeImage);
+const lookSizeCache = reactive<Record<string, { width: number; height: number }>>({});
+const defaultCardWidth = 276;
 
-const previewStageStyle = computed(() => {
-  const ratio = data.value.ratio;
-  const match = /^\s*(\d+(?:\.\d+)?)\s*[:：]\s*(\d+(?:\.\d+)?)\s*$/.exec(ratio || "");
-  const aspect = activeImage.value && imageAspect.value
-    ? imageAspect.value
-    : match && Number(match[1]) > 0 && Number(match[2]) > 0
-      ? Number(match[1]) / Number(match[2])
-      : 1;
-  const clamped = Math.min(2, Math.max(0.55, aspect));
-  return { aspectRatio: String(clamped) };
+function recordLookSize(url: string | undefined, width: number, height: number) {
+  if (!url || !(width > 0) || !(height > 0)) return;
+  const cached = lookSizeCache[url];
+  if (cached && cached.width === width && cached.height === height) return;
+  lookSizeCache[url] = { width, height };
+}
+
+function rememberLookSize(width: number, height: number) {
+  rememberSize(width, height);
+  recordLookSize(activeImage.value?.url, width, height);
+}
+
+function handleImageLoad(event: Event) {
+  const target = event.target as HTMLImageElement | null;
+  if (target?.naturalWidth && target.naturalHeight) {
+    rememberLookSize(target.naturalWidth, target.naturalHeight);
+  }
+}
+
+// 预查角色卡内各造型的真实像素尺寸（仅读元数据，不加载原图），切换造型时可即时按对应比例过渡。
+watch(
+  () => data.value.looks.map(look => look.image?.url ?? "").join("|"),
+  () => {
+    let imageSize: ((path: string) => Promise<{ width: number; height: number }>) | undefined;
+    try {
+      imageSize = files.getWorkspaceFiles().imageSize;
+    } catch {
+      return;
+    }
+    if (!imageSize) return;
+    for (const look of data.value.looks) {
+      const url = look.image?.url;
+      if (!url || lookSizeCache[url]) continue;
+      imageSize(url)
+        .then(result => {
+          if (!disposed && result?.width > 0 && result?.height > 0) {
+            recordLookSize(url, result.width, result.height);
+          }
+        })
+        .catch(() => {});
+    }
+  },
+  { immediate: true },
+);
+
+const activeAspect = computed(() => {
+  const url = activeImage.value?.url;
+  if (url) {
+    const cached = lookSizeCache[url];
+    if (cached && cached.width > 0 && cached.height > 0) return cached.width / cached.height;
+    if (imageAspect.value > 0) return imageAspect.value;
+  }
+  const match = /^\s*(\d+(?:\.\d+)?)\s*[:：]\s*(\d+(?:\.\d+)?)\s*$/.exec(data.value.ratio || "");
+  if (match && Number(match[1]) > 0 && Number(match[2]) > 0) {
+    return Number(match[1]) / Number(match[2]);
+  }
+  return 1;
 });
 
-watch(previewStageStyle, async () => {
+const cardDimensions = computed(() => {
+  if (!activeImage.value) {
+    return { width: defaultCardWidth, stageHeight: 0 };
+  }
+  const clamped = Math.min(2.4, Math.max(0.45, activeAspect.value));
+  const width = clamped >= 1
+    ? Math.round(Math.min(440, Math.max(defaultCardWidth, defaultCardWidth * Math.sqrt(clamped))))
+    : Math.round(Math.max(240, Math.min(defaultCardWidth, defaultCardWidth * Math.pow(clamped, 0.25))));
+  const stageHeight = Math.round(width / clamped);
+  return { width, stageHeight };
+});
+
+const cardStyle = computed(() => ({
+  width: `${cardDimensions.value.width}px`,
+}));
+
+const previewStageStyle = computed(() => {
+  if (!activeImage.value || !cardDimensions.value.stageHeight) return undefined;
+  return { height: `${cardDimensions.value.stageHeight}px` };
+});
+
+let layoutSyncTimer: ReturnType<typeof setTimeout> | undefined;
+onScopeDispose(() => {
+  if (layoutSyncTimer) clearTimeout(layoutSyncTimer);
+});
+
+watch(cardDimensions, async () => {
   await nextTick();
   updateNodeInternals();
+  if (layoutSyncTimer) clearTimeout(layoutSyncTimer);
+  layoutSyncTimer = setTimeout(() => {
+    if (!disposed) updateNodeInternals();
+  }, 240);
 });
 
 const lookThumbUrls = computed<Record<string, string>>(() => {
@@ -869,6 +950,7 @@ nodeEvent.on("delete", async () => {
 <style scoped lang="scss">
 .characterSkeleton {
   width: 276px;
+  transition: width 0.22s ease;
 }
 
 .characterCardBody {
@@ -886,9 +968,13 @@ nodeEvent.on("delete", async () => {
     align-items: center;
     justify-content: center;
     width: 100%;
-    min-height: 248px;
     overflow: hidden;
     background: var(--el-fill-color-light);
+    transition: height 0.22s ease;
+
+    &.isEmpty {
+      min-height: 248px;
+    }
 
     .imagePreview {
       width: 100%;
@@ -898,7 +984,7 @@ nodeEvent.on("delete", async () => {
         display: block;
         width: 100%;
         height: 100%;
-        object-fit: cover;
+        object-fit: contain;
         cursor: zoom-in;
       }
     }
