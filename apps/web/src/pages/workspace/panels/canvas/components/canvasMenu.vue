@@ -142,6 +142,23 @@ const draftHost = mobileConnection.value.mode === "remote" ? mobileConnection.va
 function draftKey(directory: string, id: string) {
   return JSON.stringify(["toonflow.canvasDraft", draftHost, draftOwner, directory, id]);
 }
+function lastCanvasKey(directory: string) {
+  return JSON.stringify(["toonflow.lastCanvas", draftHost, draftOwner, directory]);
+}
+function readLastCanvas(directory: string) {
+  try {
+    const value = localStorage.getItem(lastCanvasKey(directory));
+    return value?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+watch([() => props.directory, activeCanvasId], ([directory, id]) => {
+  if (!directory || !id) return;
+  try { localStorage.setItem(lastCanvasKey(directory), id); }
+  catch { /* 浏览器禁用本地存储时不影响编辑。 */ }
+});
 
 // 刷新时网络请求可能中断。只暂存本标签页尚未落盘的画布，独立正文和超出临时存储容量的内容由离开提示保护。
 function storeDraft() {
@@ -389,7 +406,7 @@ watch(() => props.directory, async (directory, _previous, onCleanup) => {
     }
     await loadDirectory("");
     // 优先打开的画布在子文件夹里时逐层读到它那一层；文件夹已不在时忽略，照常打开第一个。
-    const preferred = props.preferredCanvasId;
+    const preferred = props.preferredCanvasId || readLastCanvas(directory);
     for (let index = preferred?.indexOf("/") ?? -1; preferred && index > 0 && !cancelled; index = preferred.indexOf("/", index + 1)) {
       await loadDirectory(preferred.slice(0, index)).catch(() => {});
     }
