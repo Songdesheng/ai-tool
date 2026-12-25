@@ -20,7 +20,10 @@
     <p v-if="error" class="editorError" role="alert">{{ error }}</p>
     <textarea v-if="sourceMode" class="sourceEditor" :value="modelValue" :readonly="readonly" :disabled="disabled" :aria-label="ariaLabel || '编辑 Markdown 原文'" spellcheck="false" @input="updateSource" />
     <editor-content v-if="editor && !sourceMode" :editor="editor" class="richHost" />
-    <p class="editorHint">富文本会规范化 Markdown；保留原始 HTML 写法请使用原文。</p>
+    <div class="editorFooterBar">
+      <p class="editorHint">富文本会规范化 Markdown；保留原始 HTML 写法请使用原文。</p>
+      <span v-if="modelValue.length" class="wordCount" aria-live="polite">{{ modelValue.length }} 字</span>
+    </div>
   </section>
 </template>
 
@@ -128,6 +131,10 @@ async function copyText() {
     :deep(.ProseMirror) { min-height: 180px; padding: 12px 16px; outline: none; white-space: pre-wrap; word-break: break-word; }
     :deep(.ProseMirror-selectednode) { outline: 2px solid var(--el-color-primary); }
   }
-  .editorHint { flex-shrink: 0; margin: 6px 0 0; color: var(--el-text-color-secondary); font-size: 11px; }
+  .editorFooterBar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; margin-top: 6px;
+    .editorHint { margin: 0; color: var(--el-text-color-secondary); font-size: 11px; }
+    .wordCount { flex-shrink: 0; color: var(--el-text-color-placeholder); font-size: 11px; font-variant-numeric: tabular-nums; user-select: none; }
+  }
 }
 </style>

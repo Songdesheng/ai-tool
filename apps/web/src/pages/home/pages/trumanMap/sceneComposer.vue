@@ -1,7 +1,10 @@
 <template>
   <div class="composer">
     <attachmentList v-if="attachments?.length" class="referenceImages" :attachments="attachments" removable :disabled="busy" @remove="emit('remove', $event)" />
-    <el-input v-model="prompt" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" resize="none" :disabled="busy" placeholder="写下场景布局、人物走位和镜头运动，生成可以反复调整的白模预演" aria-label="预演描述" @paste.capture="emit('paste', $event)" />
+    <div class="promptField">
+      <el-input v-model="prompt" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" resize="none" :disabled="busy" placeholder="写下场景布局、人物走位和镜头运动，生成可以反复调整的白模预演" aria-label="预演描述" @paste.capture="emit('paste', $event)" />
+      <span v-if="prompt.length" class="wordCount" aria-live="polite">{{ prompt.length }} 字</span>
+    </div>
     <div class="composerBar">
       <div class="composerTools">
         <workspacePicker ref="folderPicker" v-model="sceneDirectory" :disabled="busy" />
@@ -168,4 +171,21 @@ defineExpose({ selecting: computed(() => !!folderPicker.value?.selecting) });
   }
 }
 @container (max-width: 640px) { .composer { padding: 14px 14px 10px; } }
+.promptField {
+  position: relative;
+
+  :deep(.el-textarea__inner) { padding-bottom: 20px; }
+
+  .wordCount {
+    position: absolute;
+    right: 4px;
+    bottom: 2px;
+    pointer-events: none;
+    user-select: none;
+    font-size: 11px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: var(--el-text-color-placeholder);
+  }
+}
 </style>

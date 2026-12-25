@@ -265,6 +265,7 @@
                 @click="promptExpanded = true">
                 <icon-arrows-maximize :size="15" />
               </button>
+              <span v-if="prompt.length" class="wordCount" aria-live="polite">{{ prompt.length }} 字</span>
             </div>
           </div>
 
@@ -2245,7 +2246,7 @@ onBeforeUnmount(() => {
         width: 100%;
         flex: 1;
         min-height: 100px;
-        padding: 4px 32px 4px 0;
+        padding: 4px 32px 22px 0;
         border: 0;
         outline: none;
         resize: none;
@@ -2283,6 +2284,19 @@ onBeforeUnmount(() => {
           background: var(--el-fill-color-light);
           color: var(--el-text-color-primary);
         }
+      }
+
+      .wordCount {
+        position: absolute;
+        right: 4px;
+        bottom: 2px;
+        z-index: 2;
+        pointer-events: none;
+        user-select: none;
+        font-size: 11px;
+        line-height: 1.2;
+        font-variant-numeric: tabular-nums;
+        color: var(--el-text-color-placeholder);
       }
     }
 

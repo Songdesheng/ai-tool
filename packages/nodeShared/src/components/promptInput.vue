@@ -5,6 +5,7 @@
       <!-- 不绑定动态 class：Vue 更新 className 会抹掉编辑器库自己加的 chat-area-wrap 等类。 -->
       <div ref="senderElement" class="promptInput nodrag nopan nowheel" @beforeinput="openReferenceMenu" @keydown.capture="handleMentionKey" @click.capture="previewReference" />
     </teleport>
+    <span v-if="!expanded && charCount" class="wordCount" aria-live="polite">{{ charCount }} 字</span>
   </div>
   <el-dialog v-model="expanded" class="promptEditorDialog" width="80%" alignCenter appendToBody :closeOnClickModal="false" @opened="sender?.focus('mark')" @close="expanded = false" @closed="sender?.focus('mark')">
     <template #header="{ titleId, titleClass }">
@@ -55,6 +56,7 @@
           </div>
         </div>
         <div ref="expandedTarget" class="promptExpandedTarget" :class="{ findOpen: findVisible, replaceOpen: findVisible && replaceVisible }" @pointerdown.stop @mousedown.stop @dblclick.stop @wheel="zoomByWheel" />
+        <span v-if="expanded && charCount" class="wordCount expandedWordCount" aria-live="polite">{{ charCount }} 字</span>
       </div>
       <div ref="footerTarget" class="expandedFooter" />
     </div>
@@ -99,6 +101,7 @@ const props = defineProps<{
 }>();
 const model = defineModel<AnyTagProps[][]>({ required: true });
 const text = defineModel<string>("text", { default: "" });
+const charCount = computed(() => text.value.length);
 const senderElement = ref<HTMLElement>();
 const expanded = ref(false);
 const expandedTarget = ref<HTMLElement>();
@@ -761,6 +764,20 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
   .promptInput {
     :deep(.chat-rich-text > [contenteditable]),
     :deep(.chat-placeholder-wrap) { padding-right: 34px; }
+    :deep(.chat-rich-text > [contenteditable]) { padding-bottom: 18px; }
+  }
+
+  .wordCount {
+    position: absolute;
+    right: 6px;
+    bottom: 2px;
+    z-index: 10;
+    pointer-events: none;
+    user-select: none;
+    font-size: 11px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: var(--el-text-color-placeholder);
   }
 }
 
@@ -975,6 +992,8 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
     .promptInput {
       --chat-rect-padding: 20px;
       height: 100%;
+
+      :deep(.chat-rich-text > [contenteditable]) { padding-bottom: 28px; }
     }
 
     &.findOpen .promptInput {
@@ -986,6 +1005,19 @@ watch([searchText, matchCase, wholeWord, useRegex, findVisible], () => {
       :deep(.chat-rich-text),
       :deep(.chat-placeholder-wrap) { padding-top: 84px; }
     }
+  }
+
+  .expandedWordCount {
+    position: absolute;
+    right: 14px;
+    bottom: 8px;
+    z-index: 10;
+    pointer-events: none;
+    user-select: none;
+    font-size: 12px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: var(--el-text-color-placeholder);
   }
 }
 

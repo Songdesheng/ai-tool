@@ -53,6 +53,7 @@
   <el-dialog v-if="editorMounted" v-model="editing" :title="extension === 'md' ? '编辑文本' : '编辑字幕'" width="min(860px, calc(100vw - 32px))" :fullscreen="fullscreen" alignCenter appendToBody @closed="fullscreen = false">
     <div class="textEditor" :class="{ fullscreen }">
       <textarea v-if="extension !== 'md'" v-model="outputs.text.value" class="subtitleEditor" aria-label="编辑字幕原文" :disabled="generating || textReloading" :readonly="!!documentState.error" spellcheck="false" />
+      <span v-if="extension !== 'md' && outputs.text.value.length" class="wordCount" aria-live="polite">{{ outputs.text.value.length }} 字</span>
       <markdownEditor v-else v-model="outputs.text.value" :files="textReady ? textFiles : undefined" :path="textPath" :active="editing" :disabled="generating || textReloading" :readonly="!!documentState.error" ariaLabel="编辑文本内容" />
     </div>
   </el-dialog>
@@ -346,12 +347,25 @@ nodeTools.register({
 
 <style lang="scss" scoped>
 .textEditor {
+  position: relative;
   height: min(560px, calc(100dvh - var(--titleBarHeight, 0px) - 144px));
   min-height: 0;
   .subtitleEditor {
-    width: 100%; height: 100%; box-sizing: border-box; padding: 12px; resize: none;
+    width: 100%; height: 100%; box-sizing: border-box; padding: 12px 12px 28px; resize: none;
     color: var(--el-text-color-primary); background: var(--el-bg-color); border: 1px solid var(--el-border-color);
     font: 14px/1.8 var(--el-font-family); font-variant-numeric: tabular-nums;
+  }
+
+  .wordCount {
+    position: absolute;
+    right: 14px;
+    bottom: 8px;
+    pointer-events: none;
+    user-select: none;
+    font-size: 12px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: var(--el-text-color-placeholder);
   }
 
   &.fullscreen {

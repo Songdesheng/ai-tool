@@ -222,6 +222,7 @@
             @paste="emit('paste', $event)"
             @keydown.meta.enter.prevent="emit('submit')"
             @keydown.ctrl.enter.prevent="emit('submit')" />
+          <span v-if="text.length" class="wordCount" aria-live="polite">{{ text.length }} 字</span>
         </div>
       </div>
 
@@ -889,6 +890,19 @@ watch(fontSize, () => {
 
       &.replaceOpen {
         --stagePadTop: 84px;
+      }
+
+      .wordCount {
+        position: absolute;
+        right: 14px;
+        bottom: 8px;
+        z-index: 3;
+        pointer-events: none;
+        user-select: none;
+        font-size: 12px;
+        line-height: 1.2;
+        font-variant-numeric: tabular-nums;
+        color: var(--el-text-color-placeholder);
       }
 
       .highlightBackdrop,

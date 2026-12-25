@@ -14,7 +14,10 @@
           </div>
           <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="disabled" @change="selectAttachments" />
           <attachmentList v-if="promptAttachments.length" class="promptAttachments" :attachments="promptAttachments" removable restorable :disabled="disabled" @remove="promptAttachments.splice($event, 1)" @restore="restoreAttachment" />
-          <el-input ref="promptInput" v-model="prompt" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" resize="none" :disabled="disabled" :placeholder="promptPlaceholder" aria-label="创作描述" @paste.capture="pasteAttachments" />
+          <div class="promptField">
+            <el-input ref="promptInput" v-model="prompt" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" resize="none" :disabled="disabled" :placeholder="promptPlaceholder" aria-label="创作描述" @paste.capture="pasteAttachments" />
+            <span v-if="prompt.length" class="wordCount" aria-live="polite">{{ prompt.length }} 字</span>
+          </div>
           <template #footer>
             <div class="composerFooter">
               <div class="composerTools">
@@ -367,6 +370,26 @@ async function restoreAttachment(index: number) {
 
         :deep(.el-card__body) {
           padding: 20px 22px 8px;
+        }
+
+        .promptField {
+          position: relative;
+
+          :deep(.el-textarea__inner) {
+            padding-bottom: 20px;
+          }
+
+          .wordCount {
+            position: absolute;
+            right: 4px;
+            bottom: 2px;
+            pointer-events: none;
+            user-select: none;
+            font-size: 11px;
+            line-height: 1.2;
+            font-variant-numeric: tabular-nums;
+            color: var(--el-text-color-placeholder);
+          }
         }
 
         .attachmentDropOverlay {

@@ -27,6 +27,7 @@
     <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="locked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
     <div class="senderInput" @pointerdown.capture="armVoiceInput" @contextmenu="voiceActive && $event.preventDefault()" @dragstart="voiceActive && $event.preventDefault()">
       <div ref="senderElement" class="senderEditor" @input="updateCommandQuery" @compositionend="updateCommandQuery" @keydown.capture="handleSenderKeydown"></div>
+      <span v-if="draftCharCount && !voiceActive" class="wordCount" aria-live="polite">{{ draftCharCount }} 字</span>
       <div v-if="voiceActive" class="voiceOverlay" role="status" aria-live="polite">
         <div class="voiceFeedback">
           <span class="voiceWave" aria-hidden="true"><span v-for="(level, index) in voiceBars" :key="index" :style="{ height: `${3 + level * 21}px` }" /></span>
@@ -99,6 +100,11 @@ let sender: xSender | undefined;
 const senderElement = ref<HTMLElement>();
 const skillMenuRef = ref<InstanceType<typeof skillMenu>>();
 const skillQuery = ref<string>();
+const draftCharCount = ref(0);
+function syncDraftCharCount(instance = sender) {
+  const raw = instance?.chatElement.richText.textContent ?? "";
+  draftCharCount.value = raw.replace(/\u200B/g, "").length;
+}
 const commandPrefix = /^[^\S\r\n]*[/／、]([^\s/／、]*)$/u;
 let lastCommandQuery: string | undefined;
 const mentionMenuRef = ref<InstanceType<typeof mentionMenu>>();
@@ -483,6 +489,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   if (!props.active || locked.value) instance.disable();
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_SEND, () => submitDraft());
   instance.bus.on("agentConversation", xSender.EventSet.EVENT_COMMON_CHANGE, () => {
+    syncDraftCharCount(instance);
     updateCommandQuery();
     const targets: typeof draftMentionTargets.value = [];
     for (const line of instance.chatEditor.NODES) for (const tag of line.children) {
@@ -711,6 +718,27 @@ defineExpose({ getDraft, clearDraft, clearCommandText, fillPrompt, fillQueuedMes
       font-size: 14px;
       font-style: normal;
       line-height: 24px;
+    }
+
+    .senderInput {
+      position: relative;
+
+      .senderEditor .chat-rich-text > [contenteditable] {
+        padding-bottom: 16px;
+      }
+
+      .wordCount {
+        position: absolute;
+        right: 12px;
+        bottom: 4px;
+        z-index: 4;
+        pointer-events: none;
+        user-select: none;
+        font-size: 11px;
+        line-height: 1.2;
+        font-variant-numeric: tabular-nums;
+        color: var(--el-text-color-placeholder);
+      }
     }
 
     .editingBanner {
