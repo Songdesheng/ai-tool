@@ -18,6 +18,7 @@
     "./referencePicker": "./src/components/referencePicker.vue",
     "./mediaHistory": "./src/components/mediaHistory.vue",
     "./mediaHistoryBadge": "./src/components/mediaHistoryBadge.vue",
+    "./mediaImageViewer": "./src/components/mediaImageViewer.vue",
     "./mediaToolTypes": "./src/mediaToolTypes.ts",
     "./mediaTools": "./src/mediaTools.ts",
     "./useMediaToolAttachment": "./src/useMediaToolAttachment.ts",

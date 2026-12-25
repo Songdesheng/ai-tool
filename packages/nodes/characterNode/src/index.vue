@@ -307,16 +307,18 @@
     </div>
   </el-dialog>
 
-  <el-image-viewer
-    v-if="previewVisible && previewUrl"
-    :urlList="[previewUrl]"
-    teleported
+  <mediaImageViewer
+    :visible="previewVisible && !!previewUrl"
+    :current="activeImage"
+    :fallbackSrc="previewUrl"
+    :disabled="generating || deleting || uploading"
+    @select="applyLookImage"
     @close="previewVisible = false" />
 </template>
 
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from "vue";
-import { ElButton, ElCard, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElImageViewer, ElMessage, ElOption, ElOptionGroup, ElPopover } from "element-plus";
+import { ElButton, ElCard, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessage, ElOption, ElOptionGroup, ElPopover } from "element-plus";
 import {
   IconArrowUp,
   IconDots,
@@ -348,6 +350,7 @@ import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
 import imageGenerationSettings from "@toonflow/node-shared/imageGenerationSettings";
 import mediaHistory from "@toonflow/node-shared/mediaHistory";
 import mediaHistoryBadge from "@toonflow/node-shared/mediaHistoryBadge";
+import mediaImageViewer from "@toonflow/node-shared/mediaImageViewer";
 import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
 import mediaPrice from "@toonflow/node-shared/mediaPrice";
 import { useMediaSize } from "@toonflow/node-shared/mediaThumbnail";

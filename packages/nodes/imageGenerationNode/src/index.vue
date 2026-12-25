@@ -143,10 +143,12 @@
   <imagePanorama v-if="toolsMounted" ref="panorama" :src="imagePreviewUrl" :source="outputFile" :disabled="generating || deleting || uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting" @open="openPanorama" />
   <imageGridSplit v-if="toolsMounted" ref="gridSplit" :src="imagePreviewUrl" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" :active="node.selected && !toolDialog?.visible" />
   <el-image-viewer v-if="inpaintPreviewVisible && inpaintGuideUrl" :urlList="[inpaintGuideUrl]" teleported @close="inpaintPreviewVisible = false" />
-  <el-image-viewer
-    v-if="previewVisible && previewUrl"
-    :urlList="[imagePreviewUrl]"
-    teleported
+  <mediaImageViewer
+    :visible="previewVisible && !!previewUrl"
+    :current="outputFile"
+    :fallbackSrc="imagePreviewUrl"
+    :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy"
+    @select="outputs.image = { dataType: 'IMAGE', value: $event }"
     @close="previewVisible = false" />
 </template>
 
@@ -175,6 +177,7 @@ import referenceItem from "@toonflow/node-shared/referenceItem";
 import referencePicker from "@toonflow/node-shared/referencePicker";
 import mediaHistory from "@toonflow/node-shared/mediaHistory";
 import mediaHistoryBadge from "@toonflow/node-shared/mediaHistoryBadge";
+import mediaImageViewer from "@toonflow/node-shared/mediaImageViewer";
 import mediaPrice from "@toonflow/node-shared/mediaPrice";
 import { useMediaPrice } from "@toonflow/node-shared/useMediaPrice";
 import imageGridSplit from "@toonflow/node-image/imageGridSplit";
