@@ -166,51 +166,73 @@
             </button>
             <span v-else-if="showIndexBadge" class="badgeEditHint">点击左上角可修改</span>
           </div>
+          <div class="inlineSettingRow">
+            <span class="rowLabel">输出格式</span>
+            <div class="segmentedControl" role="group" aria-label="输出图片格式">
+              <button
+                v-for="item in collageFormatOptions"
+                :key="item.value"
+                type="button"
+                class="segButton"
+                :class="{ active: format === item.value }"
+                :aria-pressed="format === item.value"
+                :title="item.hint"
+                :disabled="composing"
+                @click="selectFormat(item.value)">
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
           <div class="compressionSection">
             <div class="compressionHeader">
               <span class="rowLabel">输出压缩</span>
               <span class="compressionMeta">{{ outputFormat.formatLabel }}</span>
             </div>
-            <div class="chipGroup" role="group" aria-label="输出压缩程度">
-              <button
-                v-for="item in collageCompressionOptions"
-                :key="item.value"
-                type="button"
-                class="chipButton"
-                :class="{ active: compression === item.value }"
-                :aria-pressed="compression === item.value"
-                :title="item.hint"
-                :disabled="composing"
-                @click="compression = item.value">
-                {{ item.label }}
-              </button>
+            <div v-if="format === 'png'" class="pngLosslessHint">
+              PNG 为 100% 原始无损格式（支持透明背景）；如需压缩体积请切换为 JPG 或 WebP
             </div>
-            <div v-if="compression === 'targetSize'" class="targetSizeRow">
-              <span class="rowLabel">目标上限</span>
-              <div class="targetSizePresets" role="group" aria-label="常用目标体积上限">
+            <template v-else>
+              <div class="chipGroup" role="group" aria-label="输出压缩程度">
                 <button
-                  v-for="mb in collageTargetSizePresets"
-                  :key="mb"
+                  v-for="item in availableCompressionOptions"
+                  :key="item.value"
                   type="button"
-                  class="miniChipButton"
-                  :class="{ active: targetSizeMb === mb }"
+                  class="chipButton"
+                  :class="{ active: compression === item.value }"
+                  :aria-pressed="compression === item.value"
+                  :title="item.hint"
                   :disabled="composing"
-                  @click="targetSizeMb = mb">
-                  {{ mb }}M
+                  @click="compression = item.value">
+                  {{ item.label }}
                 </button>
               </div>
-              <el-input-number
-                v-model="targetSizeMb"
-                class="targetSizeInput"
-                size="small"
-                :min="1"
-                :max="100"
-                :precision="0"
-                :disabled="composing"
-                controlsPosition="right"
-                aria-label="自定义目标体积上限（MB）" />
-              <span class="unitText">MB</span>
-            </div>
+              <div v-if="compression === 'targetSize'" class="targetSizeRow">
+                <span class="rowLabel">目标上限</span>
+                <div class="targetSizePresets" role="group" aria-label="常用目标体积上限">
+                  <button
+                    v-for="mb in collageTargetSizePresets"
+                    :key="mb"
+                    type="button"
+                    class="miniChipButton"
+                    :class="{ active: targetSizeMb === mb }"
+                    :disabled="composing"
+                    @click="targetSizeMb = mb">
+                    {{ mb }}M
+                  </button>
+                </div>
+                <el-input-number
+                  v-model="targetSizeMb"
+                  class="targetSizeInput"
+                  size="small"
+                  :min="1"
+                  :max="100"
+                  :precision="0"
+                  :disabled="composing"
+                  controlsPosition="right"
+                  aria-label="自定义目标体积上限（MB）" />
+                <span class="unitText">MB</span>
+              </div>
+            </template>
           </div>
         </section>
 
@@ -442,7 +464,7 @@ import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import quickStudioPicker from "@/pages/home/pages/quickStudio/quickStudioPicker.vue";
 import type { QuickHistoryItem } from "@/pages/home/pages/quickStudio/quickStudioStore";
 import {
-  collageCompressionOptions,
+  collageFormatOptions,
   collageGapOptions,
   collageLayoutPresets,
   collageRatioOptions,
@@ -450,12 +472,14 @@ import {
   computeCollageDimensions,
   estimateCollageSize,
   formatFileSize,
+  getCompressionOptionsForFormat,
   renderCollageImage,
   resolveCollageOutputFormat,
   type CollageBackground,
   type CollageCompressionLevel,
   type CollageFitMode,
   type CollageLayoutPreset,
+  type CollageOutputFormat,
   type CollageSourceItem,
 } from "../imageCollage";
 
@@ -478,7 +502,8 @@ const ratioKey = ref("16:9");
 const fitMode = ref<CollageFitMode>("cover");
 const gap = ref(0);
 const background = ref<CollageBackground>("black");
-const compression = ref<CollageCompressionLevel>("losslessWebp");
+const format = ref<CollageOutputFormat>("jpeg");
+const compression = ref<CollageCompressionLevel>("ultra");
 const targetSizeMb = ref(14);
 const showIndexBadge = ref(true);
 const slots = ref<Array<CollageSourceItem | null>>([null, null, null, null]);
@@ -507,7 +532,15 @@ const isFull = computed(() => filledCount.value === totalSlots.value && totalSlo
 const canCompose = computed(() => isFull.value && !composing.value);
 
 const ratioLabel = computed(() => collageRatioOptions.find(item => item.value === ratioKey.value)?.label ?? ratioKey.value);
-const outputFormat = computed(() => resolveCollageOutputFormat(compression.value, background.value, targetSizeMb.value));
+const availableCompressionOptions = computed(() => getCompressionOptionsForFormat(format.value));
+const outputFormat = computed(() => resolveCollageOutputFormat(format.value, compression.value, targetSizeMb.value));
+
+function selectFormat(next: CollageOutputFormat) {
+  format.value = next;
+  if (next === "jpeg" && compression.value === "lossless") {
+    compression.value = "ultra";
+  }
+}
 
 const resolvedSlotSizes = computed(() =>
   slots.value.map(item => {
@@ -651,6 +684,7 @@ function scheduleSizeEstimate() {
       background: background.value,
       showIndexBadge: showIndexBadge.value,
       indexLabels: [...slotLabels.value],
+      format: format.value,
       compression: compression.value,
       targetSizeMb: targetSizeMb.value,
       signal: controller.signal,
@@ -686,6 +720,7 @@ watch(
     background,
     showIndexBadge,
     slotLabels,
+    format,
     compression,
     targetSizeMb,
     estimatedDimensions,
@@ -893,6 +928,7 @@ async function composeCollage() {
       background: background.value,
       showIndexBadge: showIndexBadge.value,
       indexLabels: slotLabels.value,
+      format: format.value,
       compression: compression.value,
       targetSizeMb: targetSizeMb.value,
       signal: controller.signal,
@@ -1198,6 +1234,12 @@ onBeforeUnmount(() => {
             font-size: 11px;
             color: var(--el-text-color-placeholder);
           }
+        }
+
+        .pngLosslessHint {
+          font-size: 11px;
+          line-height: 1.5;
+          color: var(--el-text-color-secondary);
         }
 
         .targetSizeRow {

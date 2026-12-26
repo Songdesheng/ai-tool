@@ -2,13 +2,21 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 
 export type CollageFitMode = "cover" | "contain";
 export type CollageBackground = "black" | "white" | "transparent";
-export type CollageCompressionLevel = "losslessPng" | "losslessWebp" | "ultra" | "high" | "balanced" | "targetSize";
+export type CollageOutputFormat = "jpeg" | "png" | "webp";
+export type CollageCompressionLevel = "lossless" | "ultra" | "high" | "balanced" | "targetSize";
+
+export type CollageFormatOption = {
+  value: CollageOutputFormat;
+  label: string;
+  hint: string;
+};
 
 export type CollageCompressionOption = {
   value: CollageCompressionLevel;
   label: string;
   hint: string;
   quality?: number;
+  formats?: CollageOutputFormat[];
 };
 
 export type CollageLayoutPreset = {
@@ -73,13 +81,18 @@ export const collageRatioOptions: CollageRatioOption[] = [
 
 export const collageGapOptions = [0, 8, 16, 24] as const;
 
+export const collageFormatOptions: CollageFormatOption[] = [
+  { value: "jpeg", label: "JPG", hint: "通用兼容性最好，各大平台与模型全支持" },
+  { value: "png", label: "PNG", hint: "100% 原始无损画质，支持透明背景" },
+  { value: "webp", label: "WebP", hint: "同画质下体积最小，支持无损与有损压缩" },
+];
+
 export const collageCompressionOptions: CollageCompressionOption[] = [
-  { value: "losslessPng", label: "无损 PNG", hint: "100% 原始无损 PNG" },
-  { value: "losslessWebp", label: "无损 WebP", hint: "100% 像素无损，体积比 PNG 小 30–45%", quality: 1 },
-  { value: "ultra", label: "超清 98%", hint: "WebP 98%，肉眼几乎无损且大幅瘦身", quality: 0.98 },
-  { value: "high", label: "轻度 92%", hint: "WebP 92%，高画质小体积", quality: 0.92 },
-  { value: "balanced", label: "均衡 82%", hint: "WebP 82%，画质与体积均衡", quality: 0.82 },
-  { value: "targetSize", label: "按目标体积", hint: "自动寻找不超过上限的最高 WebP 画质" },
+  { value: "lossless", label: "无损 100%", hint: "100% 像素无损 WebP，体积比 PNG 更小", quality: 1, formats: ["webp"] },
+  { value: "ultra", label: "超清 98%", hint: "98% 画质，肉眼几乎无损且大幅瘦身", quality: 0.98, formats: ["jpeg", "webp"] },
+  { value: "high", label: "轻度 92%", hint: "92% 画质，高画质小体积", quality: 0.92, formats: ["jpeg", "webp"] },
+  { value: "balanced", label: "均衡 82%", hint: "82% 画质，画质与体积均衡", quality: 0.82, formats: ["jpeg", "webp"] },
+  { value: "targetSize", label: "按目标体积", hint: "自动寻找不超过上限的最高画质", formats: ["jpeg", "webp"] },
 ];
 
 export const collageTargetSizePresets = [10, 14, 20, 28] as const;
@@ -95,25 +108,33 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 1 : 2)} MB`;
 }
 
+export function getCompressionOptionsForFormat(format: CollageOutputFormat): CollageCompressionOption[] {
+  return collageCompressionOptions.filter(item => !item.formats || item.formats.includes(format));
+}
+
 export function resolveCollageOutputFormat(
+  format: CollageOutputFormat,
   compression: CollageCompressionLevel,
-  _background: CollageBackground,
   targetSizeMb = 14,
 ): { mimeType: string; ext: string; formatLabel: string; quality?: number } {
-  const option = collageCompressionOptions.find(item => item.value === compression) ?? collageCompressionOptions[0]!;
-  if (option.value === "losslessPng") {
+  if (format === "png") {
     return { mimeType: "image/png", ext: "png", formatLabel: "无损 PNG" };
   }
-  if (option.value === "losslessWebp") {
-    return { mimeType: "image/webp", ext: "webp", formatLabel: "无损 WebP（100%）", quality: 1 };
+  const mimeType = format === "jpeg" ? "image/jpeg" : "image/webp";
+  const ext = format === "jpeg" ? "jpg" : "webp";
+  const name = format === "jpeg" ? "JPG" : "WebP";
+
+  if (compression === "lossless" && format === "webp") {
+    return { mimeType, ext, formatLabel: "无损 WebP（100%）", quality: 1 };
   }
-  if (option.value === "targetSize") {
+  if (compression === "targetSize") {
     const safeMb = Math.max(1, Math.min(100, Math.round(targetSizeMb || 14)));
-    return { mimeType: "image/webp", ext: "webp", formatLabel: `WebP 自动最优（≤ ${safeMb} MB）` };
+    return { mimeType, ext, formatLabel: `${name} 自动最优（≤ ${safeMb} MB）` };
   }
-  const quality = option.quality ?? 0.92;
+  const option = collageCompressionOptions.find(item => item.value === compression && (!item.formats || item.formats.includes(format)));
+  const quality = option?.quality ?? 0.98;
   const percent = Math.round(quality * 100);
-  return { mimeType: "image/webp", ext: "webp", formatLabel: `WebP（${percent}% 画质）`, quality };
+  return { mimeType, ext, formatLabel: `${name}（${percent}% 画质）`, quality };
 }
 
 function encodeCanvasBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: number): Promise<Blob> {
@@ -126,24 +147,30 @@ function encodeCanvasBlob(canvas: HTMLCanvasElement, mimeType: string, quality?:
   });
 }
 
-async function encodeWebpToTargetSize(
+async function encodeToTargetSize(
   canvas: HTMLCanvasElement,
+  format: "jpeg" | "webp",
   targetBytes: number,
   signal?: AbortSignal,
 ): Promise<{ blob: Blob; qualityLabel: string }> {
+  const mimeType = format === "jpeg" ? "image/jpeg" : "image/webp";
+  const name = format === "jpeg" ? "JPG" : "WebP";
   signal?.throwIfAborted();
-  // 先尝试 100% 无损 WebP，若未超限直接保留最高无损画质。
-  const lossless = await encodeCanvasBlob(canvas, "image/webp", 1);
-  signal?.throwIfAborted();
-  if (lossless.size <= targetBytes) {
-    return { blob: lossless, qualityLabel: "无损 WebP" };
+
+  if (format === "webp") {
+    // WebP 先尝试 100% 无损，若未超限直接保留最高无损画质。
+    const lossless = await encodeCanvasBlob(canvas, mimeType, 1);
+    signal?.throwIfAborted();
+    if (lossless.size <= targetBytes) {
+      return { blob: lossless, qualityLabel: "无损 WebP" };
+    }
   }
 
-  // 再尝试 99% 超清近无损。
-  const nearLossless = await encodeCanvasBlob(canvas, "image/webp", 0.99);
+  // 尝试 99% 超清近无损。
+  const nearLossless = await encodeCanvasBlob(canvas, mimeType, 0.99);
   signal?.throwIfAborted();
   if (nearLossless.size <= targetBytes) {
-    return { blob: nearLossless, qualityLabel: "WebP 99%" };
+    return { blob: nearLossless, qualityLabel: `${name} 99%` };
   }
 
   // 在 [0.50, 0.99] 区间做 6 轮二分查找，寻找不超过目标体积的最高画质。
@@ -154,7 +181,7 @@ async function encodeWebpToTargetSize(
   for (let step = 0; step < 6; step++) {
     signal?.throwIfAborted();
     const mid = Math.round(((low + high) / 2) * 1000) / 1000;
-    const candidate = await encodeCanvasBlob(canvas, "image/webp", mid);
+    const candidate = await encodeCanvasBlob(canvas, mimeType, mid);
     signal?.throwIfAborted();
     if (candidate.size <= targetBytes) {
       bestBlob = candidate;
@@ -165,12 +192,12 @@ async function encodeWebpToTargetSize(
     }
   }
   if (bestBlob) {
-    return { blob: bestBlob, qualityLabel: `WebP ${Math.round(bestQuality * 100)}%` };
+    return { blob: bestBlob, qualityLabel: `${name} ${Math.round(bestQuality * 100)}%` };
   }
 
   // 极端大分辨率下 50% 仍超限时兜底尝试 40% 避免报错。
-  const fallback = await encodeCanvasBlob(canvas, "image/webp", 0.4);
-  return { blob: fallback, qualityLabel: "WebP 40%" };
+  const fallback = await encodeCanvasBlob(canvas, mimeType, 0.4);
+  return { blob: fallback, qualityLabel: `${name} 40%` };
 }
 
 export function resolveCollageRatio(
@@ -445,14 +472,20 @@ export async function estimateCollageSize(options: {
   background: CollageBackground;
   showIndexBadge?: boolean;
   indexLabels?: string[];
+  format?: CollageOutputFormat;
   compression: CollageCompressionLevel;
   targetSizeMb?: number;
   signal?: AbortSignal;
 }): Promise<{ bytes: number; exact: boolean; targetAutoHint?: string }> {
-  const { slots, rows, cols, dimensions, fitMode, background, showIndexBadge = true, indexLabels, compression, targetSizeMb = 14, signal } = options;
+  const {
+    slots, rows, cols, dimensions, fitMode, background,
+    showIndexBadge = true, indexLabels, format = "jpeg", compression, targetSizeMb = 14, signal,
+  } = options;
   const totalSlots = rows * cols;
-  const effectiveCompression: CollageCompressionLevel = compression === "targetSize" ? "losslessWebp" : compression;
-  const format = resolveCollageOutputFormat(effectiveCompression, background, targetSizeMb);
+  const effectiveCompression: CollageCompressionLevel =
+    compression === "targetSize" ? (format === "webp" ? "lossless" : "ultra") : compression;
+  const output = resolveCollageOutputFormat(format, effectiveCompression, targetSizeMb);
+  const drawBackground: CollageBackground = format === "jpeg" && background === "transparent" ? "black" : background;
   const scale = Math.min(1, estimateMaxEdge / Math.max(1, dimensions.width, dimensions.height));
   const sampleWidth = Math.max(cols, Math.round(dimensions.width * scale));
   const sampleHeight = Math.max(rows, Math.round(dimensions.height * scale));
@@ -485,12 +518,12 @@ export async function estimateCollageSize(options: {
       rows,
       cols,
       fitMode,
-      background,
+      background: drawBackground,
       showIndexBadge,
       indexLabels,
     });
     signal?.throwIfAborted();
-    const blob = await encodeCanvasBlob(canvas, format.mimeType, format.quality);
+    const blob = await encodeCanvasBlob(canvas, output.mimeType, output.quality);
     signal?.throwIfAborted();
     const estimated = scale >= 0.999
       ? blob.size
@@ -499,15 +532,15 @@ export async function estimateCollageSize(options: {
         Math.round(
           blob.size * Math.pow(
             (dimensions.width * dimensions.height) / Math.max(1, sampleWidth * sampleHeight),
-            format.mimeType === "image/png" || format.quality === 1 ? 0.94 : 0.86,
+            output.mimeType === "image/png" || output.quality === 1 ? 0.94 : 0.86,
           ),
         ),
       );
 
-    if (compression === "targetSize") {
+    if (format !== "png" && compression === "targetSize") {
       const targetBytes = Math.max(1, Math.min(100, Math.round(targetSizeMb || 14))) * 1024 * 1024;
       if (estimated <= targetBytes) {
-        return { bytes: estimated, exact: scale >= 0.999, targetAutoHint: "无损 WebP 即可满足" };
+        return { bytes: estimated, exact: scale >= 0.999, targetAutoHint: format === "webp" ? "无损 WebP 即可满足" : "超清 JPG 即可满足" };
       }
       return { bytes: targetBytes, exact: false, targetAutoHint: `自动寻优最高画质，控制在 ≤ ${Math.round(targetSizeMb)} MB` };
     }
@@ -529,15 +562,17 @@ export async function renderCollageImage(options: {
   background: CollageBackground;
   showIndexBadge?: boolean;
   indexLabels?: string[];
+  format?: CollageOutputFormat;
   compression?: CollageCompressionLevel;
   targetSizeMb?: number;
   signal?: AbortSignal;
 }): Promise<{ blob: Blob; width: number; height: number; mimeType: string; ext: string; qualityLabel: string }> {
   const {
     slots, rows, cols, ratioKey, fitMode, gap: baseGap, background,
-    showIndexBadge = true, indexLabels, compression = "losslessPng", targetSizeMb = 14, signal,
+    showIndexBadge = true, indexLabels, format = "jpeg", compression = "ultra", targetSizeMb = 14, signal,
   } = options;
-  const format = resolveCollageOutputFormat(compression, background, targetSizeMb);
+  const output = resolveCollageOutputFormat(format, compression, targetSizeMb);
+  const drawBackground: CollageBackground = format === "jpeg" && background === "transparent" ? "black" : background;
   const totalSlots = rows * cols;
   const bitmaps: Array<ImageBitmap | null> = Array.from({ length: totalSlots }, () => null);
   const canvas = document.createElement("canvas");
@@ -574,34 +609,34 @@ export async function renderCollageImage(options: {
         rows,
         cols,
         fitMode,
-        background,
+        background: drawBackground,
         showIndexBadge,
         indexLabels,
       },
     );
 
     signal?.throwIfAborted();
-    if (compression === "targetSize") {
+    if (format !== "png" && compression === "targetSize") {
       const safeBytes = Math.max(1, Math.min(100, Number(targetSizeMb) || 14)) * 1024 * 1024;
-      const encoded = await encodeWebpToTargetSize(canvas, safeBytes, signal);
+      const encoded = await encodeToTargetSize(canvas, format, safeBytes, signal);
       return {
         blob: encoded.blob,
         width: dimensions.width,
         height: dimensions.height,
-        mimeType: "image/webp",
-        ext: "webp",
+        mimeType: output.mimeType,
+        ext: output.ext,
         qualityLabel: encoded.qualityLabel,
       };
     }
 
-    const blob = await encodeCanvasBlob(canvas, format.mimeType, format.quality);
+    const blob = await encodeCanvasBlob(canvas, output.mimeType, output.quality);
     return {
       blob,
       width: dimensions.width,
       height: dimensions.height,
-      mimeType: format.mimeType,
-      ext: format.ext,
-      qualityLabel: format.formatLabel,
+      mimeType: output.mimeType,
+      ext: output.ext,
+      qualityLabel: output.formatLabel,
     };
   } finally {
     canvas.width = 0;

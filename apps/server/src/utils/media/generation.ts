@@ -293,10 +293,22 @@ export async function generateMedia(
   try {
     return await executeMedia(cwd, mediaType, request, signal, task, () => { submitted = true; });
   } catch (cause) {
-    if (!task?.modelRouteCipher && cause instanceof Error) cause.message = withOfficialBalanceHint(request.providerId, cause.message);
+    let errorCause: unknown = cause;
+    if (!task?.modelRouteCipher && cause instanceof Error) {
+      const hinted = withOfficialBalanceHint(request.providerId, cause.message);
+      if (hinted !== cause.message) {
+        const info = cause as Error & { code?: unknown; status?: unknown };
+        const nextError = Object.assign(new Error(hinted, { cause }), {
+          ...(typeof info.code === "string" ? { code: info.code } : {}),
+          ...(typeof info.status === "number" ? { status: info.status } : {}),
+        });
+        if (exhaustedFailures.has(cause)) exhaustedFailures.add(nextError);
+        errorCause = nextError;
+      }
+    }
     // ACT: 仅宿主确认尚未调用供应商的异常证明未提交；供应商错误码不能伪造此证据。
-    if (!task?.modelRouteCipher || submitted) throw cause;
-    const failure = cause instanceof Error ? cause : new Error(String(cause));
+    if (!task?.modelRouteCipher || submitted) throw errorCause;
+    const failure = errorCause instanceof Error ? errorCause : new Error(String(errorCause));
     notSubmittedFailures.add(failure);
     throw failure;
   }
