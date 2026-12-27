@@ -142,6 +142,7 @@
   <imageMultiAngle v-if="multiAngleVisible" ref="multiAngle" :src="imagePreviewUrl" :source="outputFile" :target="multiAngleTarget" :disabled="generating || deleting || uploading || gridSplit?.splitting" @close="multiAngleVisible = false" />
   <imagePanorama v-if="toolsMounted" ref="panorama" :src="imagePreviewUrl" :source="outputFile" :disabled="generating || deleting || uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting" @open="openPanorama" />
   <imageGridSplit v-if="toolsMounted" ref="gridSplit" :src="imagePreviewUrl" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" :active="node.selected && !toolDialog?.visible" />
+  <imageCompressDialog v-if="toolsMounted" ref="compressDialog" :source="outputFile" :src="imagePreviewUrl" :replaceSource="setImageFile" />
   <el-image-viewer v-if="inpaintPreviewVisible && inpaintGuideUrl" :urlList="[inpaintGuideUrl]" teleported @close="inpaintPreviewVisible = false" />
   <mediaImageViewer
     :visible="previewVisible && !!previewUrl"
@@ -181,6 +182,7 @@ import mediaImageViewer from "@toonflow/node-shared/mediaImageViewer";
 import mediaPrice from "@toonflow/node-shared/mediaPrice";
 import { useMediaPrice } from "@toonflow/node-shared/useMediaPrice";
 import imageGridSplit from "@toonflow/node-image/imageGridSplit";
+import imageCompressDialog from "@toonflow/node-image/imageCompressDialog";
 import imageEditor from "@toonflow/node-image/imageEditor";
 import { buildInpaintRequest, useImageInpaint, type ImageInpaint } from "@toonflow/node-image/imageInpaint";
 import imageLighting from "@toonflow/node-image/imageLighting";
@@ -221,7 +223,8 @@ const toolMenu = ref<InstanceType<typeof mediaToolMenu>>();
 const toolsMounted = ref(false);
 watch(toolMenu, menu => { if (menu) toolsMounted.value = true; });
 const toolDialog = ref<InstanceType<typeof mediaToolDialog>>();
-const toolsDisabled = computed(() => !!(generating.value || deleting.value || uploading.value || editor.value?.busy || lighting.value?.generating || multiAngle.value?.generating || gridSplit.value?.splitting || panorama.value?.busy));
+const compressDialog = ref<InstanceType<typeof imageCompressDialog>>();
+const toolsDisabled = computed(() => !!(generating.value || deleting.value || uploading.value || editor.value?.busy || lighting.value?.generating || multiAngle.value?.generating || gridSplit.value?.splitting || panorama.value?.busy || compressDialog.value?.busy));
 const gridSplit = ref<InstanceType<typeof imageGridSplit>>();
 const editor = ref<InstanceType<typeof imageEditor>>();
 const promptEditor = ref<InstanceType<typeof promptInput>>();
@@ -496,6 +499,10 @@ function openTool(choice: MediaToolSelection) {
   editor.value?.cancel();
   lightingVisible.value = false;
   multiAngleVisible.value = false;
+  if (choice.tool.id === "compressImage") {
+    void compressDialog.value?.open();
+    return;
+  }
   toolDialog.value?.open(choice);
 }
 

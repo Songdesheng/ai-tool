@@ -80,6 +80,7 @@
   <imageMultiAngle v-if="multiAngleVisible" ref="multiAngle" :src="imagePreviewUrl" :source="outputFile" :target="multiAngleTarget" :disabled="uploading || gridSplit?.splitting" @close="multiAngleVisible = false" />
   <imagePanorama v-if="toolsMounted" ref="panorama" :src="imagePreviewUrl" :source="outputFile" :disabled="uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || inpaintPrompt?.creating" @open="openPanorama" />
   <imageGridSplit v-if="toolsMounted" ref="gridSplit" :src="imagePreviewUrl" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" :active="node.selected && !toolDialog?.visible" />
+  <imageCompressDialog v-if="toolsMounted" ref="compressDialog" :source="outputFile" :src="imagePreviewUrl" :replaceSource="setImageFile" />
   <el-image-viewer
     v-if="previewVisible && previewUrl"
     :urlList="[imagePreviewUrl]"
@@ -101,6 +102,7 @@ import { useMediaToolResult, type MediaToolSelection } from "@toonflow/node-shar
 import { imageTools, runImageTool } from "./imageTools";
 import { fallbackImageFormat } from "./imageCanvas";
 import imageGridSplit from "./components/imageGridSplit.vue";
+import imageCompressDialog from "./components/imageCompressDialog.vue";
 import imageResultComparison from "./components/imageResultComparison.vue";
 import imageEditor from "./components/imageEditor.vue";
 import imageInpaintPrompt from "./components/imageInpaintPrompt.vue";
@@ -127,7 +129,8 @@ const toolMenu = ref<InstanceType<typeof mediaToolMenu>>();
 const toolsMounted = ref(false);
 watch(toolMenu, menu => { if (menu) toolsMounted.value = true; });
 const toolDialog = ref<InstanceType<typeof mediaToolDialog>>();
-const toolsDisabled = computed(() => !!(uploading.value || editor.value?.busy || lighting.value?.generating || multiAngle.value?.generating || gridSplit.value?.splitting || inpaintPrompt.value?.creating || panorama.value?.busy));
+const compressDialog = ref<InstanceType<typeof imageCompressDialog>>();
+const toolsDisabled = computed(() => !!(uploading.value || editor.value?.busy || lighting.value?.generating || multiAngle.value?.generating || gridSplit.value?.splitting || inpaintPrompt.value?.creating || panorama.value?.busy || compressDialog.value?.busy));
 const gridSplit = ref<InstanceType<typeof imageGridSplit>>();
 const editor = ref<InstanceType<typeof imageEditor>>();
 const paintToolbar = ref<HTMLElement>();
@@ -206,6 +209,10 @@ function openTool(choice: MediaToolSelection) {
   editor.value?.cancel();
   lightingVisible.value = false;
   multiAngleVisible.value = false;
+  if (choice.tool.id === "compressImage") {
+    void compressDialog.value?.open();
+    return;
+  }
   toolDialog.value?.open(choice);
 }
 
