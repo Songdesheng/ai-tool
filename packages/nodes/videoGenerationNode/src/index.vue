@@ -59,7 +59,7 @@
         :disabled="generating || deleting || uploading || actions?.processing || actions?.creatingAnalysis"
         @select="outputs.video = { dataType: 'VIDEO', value: $event }"
         @fullscreen="player?.enterFullscreen()" />
-      <nodeGenerationError :error="generating ? undefined : generationError" @dismiss="clearError" />
+      <nodeGenerationError :error="generating ? undefined : generationError" :refetchable="canRefetch" @dismiss="clearError" @refetch="generationState.refetch()" />
     </mediaNodePreview>
     <template #bottom>
       <el-card class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
@@ -687,7 +687,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return clips.every(clip => typeof clip?.source === "string") ? applyRetake(tasks[0]!.directory, results, clips as RetakeRecovery[], signal) : Promise.resolve(results[0] ?? []);
   },
 });
-const { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, stageText, generationError, clearError } = generationState;
+const { generating, running, costBlocked, pendingRecovery, pendingApply, canRefetch, cancelling, progress, stageText, generationError, clearError } = generationState;
 // 生成遮罩显示“生成中(14s)”，秒数从提交算起；其他成员的任务没有进度，只显示“生成中”。
 const now = ref(Date.now());
 watch(() => !!progress.value, (active, _previous, onCleanup) => {

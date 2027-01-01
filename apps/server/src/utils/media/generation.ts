@@ -113,13 +113,44 @@ export async function readReference(cwd: string, reference: MediaReference, medi
   return { type: "base64", data: bytes.toString("base64"), mimeType, name: reference.path };
 }
 
-async function downloadAsset(url: string, signal?: AbortSignal, reportProgress?: (info: ProviderProgress) => void) {
-  if (!/^https?:\/\//i.test(url)) invalid("生成结果必须使用 HTTP 或 HTTPS 地址");
+const downloadRetryDelays = [1000, 2000, 4000, 6000];
+const retryableDownloadStatuses = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+const retryableDownloadCodes = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNABORTED", "EPIPE", "EAI_AGAIN", "ENETRESET", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+const retryableDownloadMessagePattern = /econnreset|etimedout|econnaborted|epipe|eai_again|enetreset|socket|connection closed|network|fetch failed|unable to connect|terminated/i;
+
+function isRetryableDownloadError(cause: unknown): boolean {
+  if (!cause || typeof cause !== "object") return false;
+  const err = cause as { name?: unknown; code?: unknown; status?: unknown; httpStatus?: unknown; message?: unknown; cause?: unknown };
+  if (err.name === "AbortError") return false;
+  if (typeof err.status === "number") return false;
+  if (typeof err.httpStatus === "number") return retryableDownloadStatuses.has(err.httpStatus);
+  if (typeof err.code === "string" && retryableDownloadCodes.has(err.code)) return true;
+  if (typeof err.message === "string" && retryableDownloadMessagePattern.test(err.message)) return true;
+  return err.cause ? isRetryableDownloadError(err.cause) : false;
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function downloadAssetOnce(url: string, signal?: AbortSignal, reportProgress?: (info: ProviderProgress) => void) {
   const response = await fetch(url, { signal });
   if (!response.ok) {
     await response.body?.cancel();
     throw Object.assign(new Error(t`下载生成结果失败（HTTP ${response.status}）`), {
       code: [401, 403, 404, 410].includes(response.status) ? "MEDIA_ASSET_URL_EXPIRED" : "MEDIA_ASSET_DOWNLOAD_FAILED",
+      httpStatus: response.status,
     });
   }
   const totalBytes = Number(response.headers.get("content-length") ?? "0");
@@ -151,6 +182,19 @@ async function downloadAsset(url: string, signal?: AbortSignal, reportProgress?:
     }
   } finally { await reader.cancel(); }
   return { bytes: Buffer.concat(chunks, size), mimeType: response.headers.get("content-type") ?? "" };
+}
+
+async function downloadAsset(url: string, signal?: AbortSignal, reportProgress?: (info: ProviderProgress) => void) {
+  if (!/^https?:\/\//i.test(url)) invalid("生成结果必须使用 HTTP 或 HTTPS 地址");
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await downloadAssetOnce(url, signal, reportProgress);
+    } catch (cause) {
+      if (signal?.aborted || attempt >= downloadRetryDelays.length || !isRetryableDownloadError(cause)) throw cause;
+      reportProgress?.({ stage: t`下载中断，正在重试 (${attempt + 1}/${downloadRetryDelays.length})` });
+      await sleepWithSignal(downloadRetryDelays[attempt], signal);
+    }
+  }
 }
 
 async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "audio", signal?: AbortSignal, reportProgress?: (info: ProviderProgress) => void) {

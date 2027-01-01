@@ -298,9 +298,9 @@ async function load(cwd: string, taskId: string, key: string, owner?: Identity |
   return task;
 }
 
-async function resumable(task: MediaTask) {
+async function resumable(task: MediaTask, forceResume = false) {
   const { checkpoint, state } = task.record;
-  if (state !== "running" && state !== "interrupted") return false;
+  if (state !== "running" && state !== "interrupted" && !(forceResume && (state === "failed" || state === "cancelled"))) return false;
   if (checkpoint.providerData || checkpoint.assets?.length) return true;
   if (!checkpoint.assetCount || checkpoint.files?.length !== checkpoint.assetCount) return false;
   for (const file of checkpoint.files) {
@@ -335,6 +335,7 @@ async function snapshot(task: MediaTask, owner?: Identity | null) {
     taskId,
     state,
     resumable: await resumable(task),
+    ...(state === "failed" || state === "cancelled" ? { refetchable: await resumable(task, true) } : {}),
     nodeId,
     canvasPath,
     ...(state === "running" ? {
@@ -677,7 +678,7 @@ export async function start(cwd: string, taskId: string, mediaType: "image" | "v
   });
 }
 
-export async function status(cwd: string, taskIds: string[], resume = false, owner?: Identity | null, assertProject?: ProjectCheck) {
+export async function status(cwd: string, taskIds: string[], resume = false, owner?: Identity | null, assertProject?: ProjectCheck, forceResume = false) {
   requireOwner(owner);
   cwd = await realpath(cwd);
   return Promise.all(taskIds.map(taskId => {
@@ -687,9 +688,12 @@ export async function status(cwd: string, taskIds: string[], resume = false, own
       if (!task) return { taskId, state: "interrupted" as const, resumable: false, result: error<GeneratedMedia[]>("生成任务不存在", null, 404) };
       if (runningElsewhere(task)) return snapshot(task, owner);
       await recoverTask(task, assertProject);
-      if (!task.active && (task.record.state === "running" || (resume && task.record.state === "interrupted"))) {
-        if (await resumable(task)) await launch(task, true, assertProject);
-        else {
+      const canLaunch = task.record.state === "running"
+        || (resume && task.record.state === "interrupted")
+        || (forceResume && (task.record.state === "failed" || task.record.state === "cancelled"));
+      if (!task.active && canLaunch) {
+        if (await resumable(task, forceResume)) await launch(task, true, assertProject);
+        else if (task.record.state === "running" || task.record.state === "interrupted") {
           task.record.state = "interrupted";
           task.record.result ??= error("上次生成已中断，缺少可恢复的任务凭据，请先确认供应商任务状态", null, 409);
           await persist(task);

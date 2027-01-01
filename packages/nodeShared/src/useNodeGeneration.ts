@@ -25,6 +25,7 @@ export type NodeGenerationTask = {
   modelId: string;
   state: "submitting" | NonNullable<NodeMediaTaskStatus["state"]>;
   resumable?: boolean;
+  refetchable?: boolean;
   providerData?: unknown;
   recoveryData?: unknown;
   applied?: boolean;
@@ -88,9 +89,13 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   function extractProviderTaskId(data: unknown): string | undefined {
     if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
     const record = data as Record<string, unknown>;
-    for (const key of ["taskId", "task_id", "id", "requestId", "request_id"]) {
+    for (const key of ["taskId", "task_id", "jobId", "job_id", "id", "requestId", "request_id"]) {
       const value = record[key];
       if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    if (Array.isArray(record.jobIds)) {
+      const ids = record.jobIds.filter((item): item is string => typeof item === "string" && !!item.trim()).map(item => item.trim());
+      if (ids.length) return ids.join(", ");
     }
     return undefined;
   }
@@ -112,6 +117,16 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     return tasks.length > 0 && tasks.every(task => task.state === "succeeded" && !task.applied && options?.retryApply?.(task));
   });
   const pendingApply = computed(() => pendingRecovery.value && canRetryApply.value);
+  const canRefetch = computed(() => {
+    if (!options || generating.value) return false;
+    const context = getPersistence?.();
+    if (!context) return false;
+    const tasks = savedTasks();
+    if (!tasks.length || tasks.some(foreign)) return false;
+    if (!tasks.every(task => ownsTask(task, context))) return false;
+    return tasks.some(task => (task.state === "failed" || task.state === "cancelled")
+      && (task.refetchable === true || !!extractProviderTaskId(task.providerData)));
+  });
   const costBlocked = computed(() => status.value === "preparing" || (!generating.value && !pendingRecovery.value && options?.quote?.blocked.value === true));
   const taskStatus = (task: NodeGenerationTask) => ({ taskId: task.taskId, state: task.state, resumable: task.resumable });
   const getStatus = () => {
@@ -199,11 +214,12 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
             ...(value.stage ? { stage: value.stage } : {}),
           };
         }
-        const before = JSON.stringify([task.state, task.resumable, task.providerData]);
+        const before = JSON.stringify([task.state, task.resumable, task.refetchable, task.providerData]);
         if (value.state) task.state = value.state;
         if (value.resumable !== undefined) task.resumable = value.resumable;
+        if (value.refetchable !== undefined) task.refetchable = value.refetchable;
         if (value.providerData !== undefined) task.providerData = value.providerData;
-        if (before !== JSON.stringify([task.state, task.resumable, task.providerData])) {
+        if (before !== JSON.stringify([task.state, task.resumable, task.refetchable, task.providerData])) {
           const current = getPersistence?.();
           if (!current) throw new Error("画布已关闭，无法保存任务状态");
           await current.save(signal);
@@ -369,17 +385,31 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     }
   }
 
-  function resume() {
+  function resume(forceRefetch = false) {
     if (recovering) return recovering;
     const tasks = savedTasks();
     const context = getPersistence?.();
-    if (!options || !tasks.length || !context || !needsRecovery()) return Promise.resolve();
+    if (!options || !tasks.length || !context || (!forceRefetch && !needsRecovery())) return Promise.resolve();
     if (tasks.some(foreign)) return Promise.reject(new Error("节点正在生成，请等待完成"));
+    if (forceRefetch) {
+      if (!tasks.every(task => ownsTask(task, context))) return Promise.reject(new Error("保存的生成任务归属无效，无法重新拉取"));
+      for (const task of tasks) {
+        if (task.state === "failed" || task.state === "cancelled") {
+          task.state = "running";
+          task.resumable = true;
+        }
+      }
+    }
     recoveryController = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, recoveryController.signal]);
     recovering = execute(async () => {
       if (!tasks.every(task => ownsTask(task, context))) throw new Error("保存的生成任务归属无效，无法恢复，请重新生成");
-      const results = await waitAll(tasks, signal, (task, _index, waiting) => options.ai.resumeMedia(task.directory, task.taskId, waiting, taskOptions(task, context, signal)));
+      const results = await waitAll(tasks, signal, (task, _index, waiting) => options.ai.resumeMedia(
+        task.directory,
+        task.taskId,
+        waiting,
+        { ...taskOptions(task, context, signal), ...(forceRefetch ? { forceResume: true } : {}) },
+      ));
       for (const task of tasks) checkTask(task, context);
       if (tasks.every(task => task.applied)) return;
       const applied = options.recover ? await options.recover(results, tasks, signal) : results[0] ?? [];
@@ -392,6 +422,13 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
       else outputs.value.audio = { dataType: "AUDIO", value: { url: result.path, mimeType: result.mimeType } };
     }).finally(() => { recovering = undefined; recoveryController = undefined; });
     return recovering;
+  }
+
+  function refetch() {
+    if (!canRefetch.value) return Promise.resolve();
+    return resume(true).catch(err => {
+      if (!lifetime.signal.aborted) showNodeError(err, "重新拉取结果失败");
+    });
   }
 
   async function run(action: (directory: string) => Promise<void>) {
@@ -450,5 +487,5 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   }, { deep: true, flush: "sync" });
   onScopeDispose(() => lifetime.abort());
 
-  return { generating, running, costBlocked, pendingRecovery, pendingApply, cancelling, progress, stageText, generationError, clearError, run, generate, generateBatch, resume, cancel: cancelGeneration };
+  return { generating, running, costBlocked, pendingRecovery, pendingApply, canRefetch, cancelling, progress, stageText, generationError, clearError, run, generate, generateBatch, resume, refetch, cancel: cancelGeneration };
 }

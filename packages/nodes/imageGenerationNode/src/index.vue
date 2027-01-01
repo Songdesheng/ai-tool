@@ -51,7 +51,7 @@
         :disabled="toolDialog?.busy || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy"
         @select="outputs.image = { dataType: 'IMAGE', value: $event }"
         @fullscreen="previewVisible = true" />
-      <nodeGenerationError :error="generating ? undefined : generationError" @dismiss="clearError" />
+      <nodeGenerationError :error="generating ? undefined : generationError" :refetchable="canRefetch" @dismiss="clearError" @refetch="generationState.refetch()" />
     </mediaNodePreview>
     <template v-if="editor?.mode !== 'mark'" #bottom>
       <div v-if="lightingVisible" ref="lightingTarget" />
@@ -297,7 +297,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return generateInpaint(recovery.input, recovery.inpaint, signal, (results[0] ?? []).filter(result => result.mediaType === "image"));
   },
 });
-const { generating, running, costBlocked, pendingRecovery, cancelling, stageText, generationError, clearError } = generationState;
+const { generating, running, costBlocked, pendingRecovery, canRefetch, cancelling, stageText, generationError, clearError } = generationState;
 watch(generating, value => {
   if (!value && (modelsRefreshPending || !models.value.length)) void refreshProviderModels();
 });

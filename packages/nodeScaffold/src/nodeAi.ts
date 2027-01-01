@@ -154,6 +154,7 @@ export type NodeMediaTaskStatus = {
   taskId: string;
   state?: "running" | "interrupted" | "succeeded" | "failed" | "cancelled";
   resumable?: boolean;
+  refetchable?: boolean;
   providerData?: unknown;
   nodeId?: string;
   canvasPath?: string;
@@ -169,11 +170,12 @@ export type NodeMediaTaskOptions = {
   taskId?: string;
   nodeId?: string;
   canvasPath?: string;
+  forceResume?: boolean;
   onStatus?: (status: NodeMediaTaskStatus) => void | Promise<void>;
   isCancelled?: () => boolean;
 };
-type PendingMediaTask = { directory: string; failedAt?: number; resume?: boolean; onStatus?: NodeMediaTaskOptions["onStatus"]; finish: (result: MediaTaskResult) => void; fail: (error: unknown) => void };
-const mediaTasksKey = Symbol.for("toonflow.nodeMediaTasks.v2");
+type PendingMediaTask = { directory: string; failedAt?: number; resume?: boolean; forceResume?: boolean; onStatus?: NodeMediaTaskOptions["onStatus"]; finish: (result: MediaTaskResult) => void; fail: (error: unknown) => void };
+const mediaTasksKey = Symbol.for("toonflow.nodeMediaTasks.v3");
 const mediaTasksHost = globalThis as typeof globalThis & { [mediaTasksKey]?: ReturnType<typeof createMediaTasks> };
 // ACT: 图片、视频等独立 UMD 共用短轮询；每批最多 100 项，不按节点占用长连接。
 const mediaTasks = mediaTasksHost[mediaTasksKey] ??= createMediaTasks();
@@ -192,9 +194,14 @@ function createMediaTasks() {
     timer = undefined;
     polling = true;
     try {
-      const groups = new Map([...pending.values()].map(task => [JSON.stringify([task.directory, !!task.resume]), { directory: task.directory, resume: !!task.resume }]));
-      for (const { directory, resume } of groups.values()) {
-        const taskIds = [...pending].filter(([, task]) => task.directory === directory && !!task.resume === resume).map(([id]) => id);
+      const groups = new Map([...pending.values()].map(task => [
+        JSON.stringify([task.directory, !!task.resume, !!task.forceResume]),
+        { directory: task.directory, resume: !!task.resume, forceResume: !!task.forceResume },
+      ]));
+      for (const { directory, resume, forceResume } of groups.values()) {
+        const taskIds = [...pending]
+          .filter(([, task]) => task.directory === directory && !!task.resume === resume && !!task.forceResume === forceResume)
+          .map(([id]) => id);
         for (let offset = 0; offset < taskIds.length; offset += 100) {
           const batch = taskIds.slice(offset, offset + 100).filter(id => pending.has(id));
           if (!batch.length) continue;
@@ -202,7 +209,11 @@ function createMediaTasks() {
           try {
             const results = await nodeFetch("/api/ai/media/tasks/status", {
               method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-              body: JSON.stringify({ directory, taskIds: batch, ...(resume ? { resume: true } : {}) }), signal: AbortSignal.timeout(10000),
+              body: JSON.stringify({
+                directory, taskIds: batch,
+                ...(resume ? { resume: true } : {}),
+                ...(forceResume ? { forceResume: true } : {}),
+              }), signal: AbortSignal.timeout(10000),
             }).then(readResult<NodeMediaTaskStatus[]>);
             const byId = new Map(results.map(result => [result.taskId, result]));
             for (const id of batch) {
@@ -211,6 +222,7 @@ function createMediaTasks() {
               const item = byId.get(id);
               if (!item) throw new Error("生成任务响应不完整，请重试");
               task.resume = false;
+              task.forceResume = false;
               task.failedAt = undefined;
               try { await task.onStatus?.(item); }
               catch (error) { task.fail(error); continue; }
@@ -260,6 +272,7 @@ function createMediaTasks() {
       const task: PendingMediaTask = {
         directory,
         resume,
+        forceResume: options.forceResume === true,
         onStatus: options.onStatus,
         finish(result) {
           cleanup();

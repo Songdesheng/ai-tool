@@ -72,7 +72,7 @@
           :disabled="generating || deleting || uploading"
           @select="applyLookImage"
           @fullscreen="previewVisible = true" />
-        <nodeGenerationError :error="generating ? undefined : generationError" @dismiss="clearError" />
+        <nodeGenerationError :error="generating ? undefined : generationError" :refetchable="canRefetch" @dismiss="clearError" @refetch="generationState.refetch()" />
       </div>
 
       <div class="characterTray nodrag nopan" @pointerdown.stop @mousedown.stop @dblclick.stop>
@@ -610,7 +610,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return all;
   },
 });
-const { generating, running, costBlocked, pendingRecovery, cancelling, stageText, generationError, clearError } = generationState;
+const { generating, running, costBlocked, pendingRecovery, canRefetch, cancelling, stageText, generationError, clearError } = generationState;
 
 watch(generating, value => {
   if (!value && (modelsRefreshPending || !models.value.length)) void refreshProviderModels();

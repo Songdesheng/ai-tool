@@ -39,6 +39,17 @@
         </button>
       </div>
 
+      <button
+        v-if="refetchable"
+        type="button"
+        class="refetchButton"
+        title="仅查询并重新下载已有任务的结果，不会重新提交或重复扣费"
+        @click.stop="emit('refetch')">
+        <icon-refresh :size="13" aria-hidden="true" />
+        <span>重新拉取结果</span>
+        <span class="refetchHint">不重复扣费</span>
+      </button>
+
       <div class="cautionBox">
         <icon-alert-triangle class="cautionIcon" :size="14" aria-hidden="true" />
         <span class="cautionText">{{ cautionText }}</span>
@@ -49,15 +60,16 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { IconAlertTriangle, IconCheck, IconCircleXFilled, IconCopy, IconX } from "@tabler/icons-vue";
+import { IconAlertTriangle, IconCheck, IconCircleXFilled, IconCopy, IconRefresh, IconX } from "@tabler/icons-vue";
 import type { NodeGenerationError } from "../useNodeGeneration";
 
 const props = defineProps<{
   error?: NodeGenerationError;
   compact?: boolean;
+  refetchable?: boolean;
 }>();
 
-const emit = defineEmits<{ dismiss: [] }>();
+const emit = defineEmits<{ dismiss: []; refetch: [] }>();
 const copied = ref(false);
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -217,6 +229,38 @@ onBeforeUnmount(() => clearTimeout(copiedTimer));
       }
     }
 
+    .refetchButton {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      flex-shrink: 0;
+      width: 100%;
+      padding: 6px 10px;
+      border: 1px solid color-mix(in srgb, var(--el-color-primary) 50%, transparent);
+      border-radius: 7px;
+      background: color-mix(in srgb, var(--el-color-primary) 14%, transparent);
+      color: var(--el-color-primary);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.2;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+
+      &:hover {
+        border-color: color-mix(in srgb, var(--el-color-primary) 75%, transparent);
+        background: color-mix(in srgb, var(--el-color-primary) 22%, transparent);
+      }
+
+      .refetchHint {
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--el-color-primary) 16%, transparent);
+        font-size: 10px;
+        font-weight: 400;
+      }
+    }
+
     .cautionBox {
       display: flex;
       align-items: flex-start;
@@ -255,6 +299,11 @@ onBeforeUnmount(() => clearTimeout(copiedTimer));
       .errorMessage {
         font-size: 11px;
         line-height: 1.35;
+      }
+
+      .refetchButton {
+        padding: 4px 8px;
+        font-size: 11px;
       }
 
       .cautionBox {
